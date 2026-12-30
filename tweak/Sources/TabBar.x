@@ -55,10 +55,16 @@ static UIView *findTabBar(UIWindow *window) {
     return found;
 }
 
-static CGRect iconUnion(UIView *bar) {
+static BOOL isPlusButton(UIView *view) {
+    NSString *name = NSStringFromClass(view.class);
+    return [name containsString:@"Plus"] || [name containsString:@"Shoot"];
+}
+
+static CGRect iconUnion(UIView *bar, BOOL includePlus) {
     __block CGRect united = CGRectNull;
     eachView(bar, ^(UIView *view) {
         if (view == bar || view.hidden || view.alpha < 0.05 || !isTabButton(view)) return;
+        if (!includePlus && isPlusButton(view)) return;
         if (view.bounds.size.width < 18 || view.bounds.size.height < 18) return;
         CGRect frame = [view convertRect:view.bounds toView:bar];
         united = CGRectIsNull(united) ? frame : CGRectUnion(united, frame);
@@ -114,8 +120,10 @@ static void applyGlass(UIView *bar, UIWindow *window) {
         hideGlass(bar);
         return;
     }
-    CGRect icons = iconUnion(bar);
-    if (CGRectIsNull(icons) || icons.size.width < 80) {
+    CGRect icons = iconUnion(bar, YES);
+    CGRect row = iconUnion(bar, NO);
+    if (CGRectIsNull(row)) row = icons;
+    if (CGRectIsNull(icons) || icons.size.width < 80 || CGRectIsNull(row)) {
         hideGlass(bar);
         return;
     }
@@ -136,12 +144,15 @@ static void applyGlass(UIView *bar, UIWindow *window) {
     if (glass.superview != bar) [bar insertSubview:glass atIndex:0];
     else if (bar.subviews.firstObject != glass) [bar insertSubview:glass atIndex:0];
 
-    CGFloat height = MAX(52, icons.size.height + 12);
+    CGFloat height = MAX(52, row.size.height + 10);
     CGFloat width = MIN(bar.bounds.size.width - 16, icons.size.width + 20);
     CGFloat x = CGRectGetMidX(icons) - width / 2.0;
-    CGFloat y = CGRectGetMidY(icons) - height / 2.0;
+    // Sit the capsule on the tab row, then drop it toward the original bar.
+    CGFloat y = CGRectGetMidY(row) - height / 2.0 + 8;
     if (x < 8) x = 8;
     if (x + width > bar.bounds.size.width - 8) x = bar.bounds.size.width - 8 - width;
+    if (y + height > bar.bounds.size.height - 2) y = bar.bounds.size.height - 2 - height;
+    if (y < 0) y = 0;
     glass.frame = CGRectMake(x, y, width, height);
     XZShapeGlass(glass, height / 2.0, YES);
 
