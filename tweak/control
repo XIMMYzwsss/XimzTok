@@ -1,0 +1,7 @@
+Package: com.ximz.tok
+Name: XimzTok
+Architecture: iphoneos-arm
+Description: OLED black dark mode and liquid glass for TikTok
+Maintainer: XimzTok
+Author: XimzTok
+Section: Tweaks

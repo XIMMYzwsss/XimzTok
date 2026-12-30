@@ -1,0 +1,10 @@
+*.ipa
+*.mobileprovision
+*.p12
+.DS_Store
+out/
+ipa/
+tweak/.theos/
+tweak/obj/
+tweak/packages/
+__pycache__/
