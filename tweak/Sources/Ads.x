@@ -1,6 +1,9 @@
 #import <UIKit/UIKit.h>
 #import <string.h>
 #import "XZPrefs.h"
+#import "XZLog.h"
+
+static BOOL gLoggedFirstAdBlock;
 
 static BOOL xzModelIsAd(id model) {
     if (!model || !XZPref(XZKeyHideAds)) return NO;
@@ -16,14 +19,24 @@ static BOOL xzModelIsAd(id model) {
     for (NSString *name in selectors) {
         SEL sel = NSSelectorFromString(name);
         if (![model respondsToSelector:sel]) continue;
-        NSMethodSignature *sig = [model methodSignatureForSelector:sel];
-        if (!sig || strcmp(sig.methodReturnType, @encode(BOOL)) != 0) continue;
-        NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
-        inv.selector = sel;
-        [inv invokeWithTarget:model];
-        BOOL value = NO;
-        [inv getReturnValue:&value];
-        if (value) return YES;
+        @try {
+            NSMethodSignature *sig = [model methodSignatureForSelector:sel];
+            if (!sig || strcmp(sig.methodReturnType, @encode(BOOL)) != 0) continue;
+            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+            inv.selector = sel;
+            [inv invokeWithTarget:model];
+            BOOL value = NO;
+            [inv getReturnValue:&value];
+            if (value) {
+                if (!gLoggedFirstAdBlock) {
+                    gLoggedFirstAdBlock = YES;
+                    XZLog(@"blocked ad model via %@", name);
+                }
+                return YES;
+            }
+        } @catch (NSException *ex) {
+            XZError(@"ad check %@ threw: %@", name, ex.reason ?: ex.name);
+        }
     }
     return NO;
 }

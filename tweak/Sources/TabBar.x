@@ -1,12 +1,14 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <math.h>
 #import "XZGlass.h"
 #import "XZPrefs.h"
 #import "XZLog.h"
 
 static const void *kXZTabBarGlassKey = &kXZTabBarGlassKey;
 static const void *kXZTabBarSizeKey = &kXZTabBarSizeKey;
+static BOOL gLoggedBarLayout;
 
 static BOOL xzIsTabButton(UIView *view) {
     if (!view) return NO;
@@ -14,6 +16,12 @@ static BOOL xzIsTabButton(UIView *view) {
     return [name containsString:@"TabBarButton"]
         || [name containsString:@"TabBarPlus"]
         || [name isEqualToString:@"AWETabBarPlusButton"];
+}
+
+static BOOL xzIsPlusButton(UIView *view) {
+    if (!view) return NO;
+    NSString *name = NSStringFromClass(view.class);
+    return [name containsString:@"Plus"] || [name containsString:@"Shoot"];
 }
 
 static BOOL xzIsGlassOrChromeClass(NSString *name) {
@@ -28,9 +36,7 @@ static BOOL xzIsGlassOrChromeClass(NSString *name) {
 static void xzHideChromeRecursive(UIView *node, UIView *bar, UIView *glass) {
     if (!node || node == glass) return;
     for (UIView *sub in node.subviews) {
-        if (sub == glass) continue;
-        if (xzIsTabButton(sub)) continue;
-
+        if (sub == glass || xzIsTabButton(sub)) continue;
         NSString *name = NSStringFromClass(sub.class);
         if ([name hasPrefix:@"XZ"]) continue;
 
@@ -48,7 +54,6 @@ static void xzHideChromeRecursive(UIView *node, UIView *bar, UIView *glass) {
             continue;
         }
 
-        // Clear opaque plate backgrounds on wide wrapper views without hiding their buttons.
         if (sub.bounds.size.width >= bar.bounds.size.width * 0.65
             && sub.bounds.size.height >= 28.0
             && ![sub isKindOfClass:UIControl.class]
@@ -58,7 +63,6 @@ static void xzHideChromeRecursive(UIView *node, UIView *bar, UIView *glass) {
             sub.opaque = NO;
             sub.layer.backgroundColor = UIColor.clearColor.CGColor;
         }
-
         xzHideChromeRecursive(sub, bar, glass);
     }
 }
@@ -84,22 +88,15 @@ static void xzHideSiblingGlass(UIView *bar, UIView *glass) {
     }
 }
 
-// Recursively find tab bar buttons (they may sit inside nested stack/container views)
-// and shift each button exactly once — never recursing into the button itself.
-static void xzShiftTabButtons(UIView *node, UIView *glass, CGFloat drop) {
+static void xzCollectTabButtons(UIView *node, UIView *glass, NSMutableArray<UIView *> *out) {
     if (!node || node == glass) return;
-    CGAffineTransform target = drop > 0.5
-        ? CGAffineTransformMakeTranslation(0, drop)
-        : CGAffineTransformIdentity;
     for (UIView *sub in node.subviews) {
         if (sub == glass) continue;
         if (xzIsTabButton(sub)) {
-            if (!CGAffineTransformEqualToTransform(sub.transform, target)) {
-                sub.transform = target;
-            }
-            continue;
+            [out addObject:sub];
+            continue; // Do not recurse inside a tab button.
         }
-        xzShiftTabButtons(sub, glass, drop);
+        xzCollectTabButtons(sub, glass, out);
     }
 }
 
@@ -107,9 +104,14 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     if (!bar || !bar.window || bar.hidden || bar.alpha < 0.05) return;
 
     UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    xzCollectTabButtons(bar, glass, buttons);
+
     if (!XZPref(XZKeyGlass)) {
         if (glass) glass.hidden = YES;
-        xzShiftTabButtons(bar, glass, 0.0);
+        for (UIView *btn in buttons) {
+            btn.transform = CGAffineTransformIdentity;
+        }
         return;
     }
 
@@ -139,7 +141,7 @@ static void xzUpdateTabBarGlass(UIView *bar) {
         [bar sendSubviewToBack:glass];
     }
 
-    // Lower the capsule and tab buttons smoothly toward the home indicator without clipping.
+    // Place the glass capsule nicely lowered above the home indicator.
     CGFloat bottomInset = bar.safeAreaInsets.bottom;
     CGFloat contentHeight = MAX(48.0, size.height - bottomInset);
     CGFloat capsuleHeight = 52.0;
@@ -149,7 +151,6 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     CGFloat bottomBreathing = bottomInset >= 20.0 ? 12.0 : 4.0;
     CGFloat maxY = MAX(0.0, size.height - bottomBreathing - capsuleHeight);
     CGFloat targetY = MIN(maxY, MAX(baseY, baseY + (bottomInset >= 20.0 ? 12.0 : 2.0)));
-    CGFloat drop = targetY - baseY;
 
     CGRect target = CGRectMake(horizontalMargin, targetY, width, capsuleHeight);
     NSValue *prev = objc_getAssociatedObject(bar, kXZTabBarSizeKey);
@@ -160,7 +161,47 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     }
     glass.hidden = NO;
 
-    xzShiftTabButtons(bar, glass, drop);
+    // Measure actual unshifted button centers in bar coordinates so buttons
+    // land dead-center vertically inside the glass capsule.
+    for (UIView *btn in buttons) {
+        btn.transform = CGAffineTransformIdentity;
+    }
+
+    CGFloat midSum = 0.0;
+    NSUInteger midCount = 0;
+    CGFloat allSum = 0.0;
+    NSUInteger allCount = 0;
+    for (UIView *btn in buttons) {
+        if (btn.hidden || btn.alpha < 0.05 || btn.bounds.size.height < 16.0) continue;
+        CGRect frame = [btn convertRect:btn.bounds toView:bar];
+        CGFloat midY = CGRectGetMidY(frame);
+        allSum += midY;
+        allCount++;
+        if (!xzIsPlusButton(btn)) {
+            midSum += midY;
+            midCount++;
+        }
+    }
+
+    CGFloat glassMidY = CGRectGetMidY(target);
+    CGFloat buttonsMidY = midCount > 0 ? (midSum / midCount) : (allCount > 0 ? (allSum / allCount) : glassMidY);
+    CGFloat dy = glassMidY - buttonsMidY;
+    if (dy < -24.0) dy = -24.0;
+    if (dy > 24.0) dy = 24.0;
+
+    CGAffineTransform shift = fabs(dy) > 0.5 ? CGAffineTransformMakeTranslation(0, dy) : CGAffineTransformIdentity;
+    for (UIView *btn in buttons) {
+        if (!btn.hidden && btn.alpha >= 0.05) {
+            btn.transform = shift;
+        }
+    }
+
+    if (!gLoggedBarLayout && allCount > 0) {
+        gLoggedBarLayout = YES;
+        XZLog(@"tabbar=%@ size=%.0fx%.0f safeB=%.0f btns=%lu glassMid=%.1f btnMid=%.1f dy=%.1f",
+              NSStringFromClass(bar.class), size.width, size.height, bottomInset,
+              (unsigned long)allCount, glassMidY, buttonsMidY, dy);
+    }
 }
 
 %hook UITabBar
@@ -190,6 +231,6 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     if (NSClassFromString(@"TTKTabBar")) {
         %init(XZTTKTabBar);
     } else {
-        XZLog(@"TTKTabBar not found; using UITabBar hook only");
+        XZWarn(@"TTKTabBar class missing; using UITabBar only");
     }
 }

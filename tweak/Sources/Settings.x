@@ -102,7 +102,8 @@ static void xzAttachFallbackGesture(UIView *bar) {
         && NSClassFromString(@"AWESettingItemModel")
         && NSClassFromString(@"AWESettingsNormalSectionViewModel")) {
         %init(XZSettingsRow);
+        XZLog(@"settings row hook installed");
     } else {
-        XZLog(@"settings row classes missing; long-press fallback active");
+        XZWarn(@"settings row classes missing; long-press fallback active");
     }
 }

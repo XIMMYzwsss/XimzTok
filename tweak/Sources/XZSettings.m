@@ -1,6 +1,71 @@
 #import "XZSettings.h"
 #import "XZPrefs.h"
+#import "XZLog.h"
 #import <stdlib.h>
+
+@interface XZDebugLogViewController : UIViewController
+@end
+
+@implementation XZDebugLogViewController {
+    UITextView *_textView;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Debug Log";
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.view.backgroundColor = UIColor.blackColor;
+
+    UIBarButtonItem *copyItem = [[UIBarButtonItem alloc] initWithTitle:@"Copy"
+                                                                 style:UIBarButtonItemStylePlain
+                                                                target:self
+                                                                action:@selector(copyLogs)];
+    UIBarButtonItem *clearItem = [[UIBarButtonItem alloc] initWithTitle:@"Clear"
+                                                                  style:UIBarButtonItemStylePlain
+                                                                 target:self
+                                                                 action:@selector(clearLogs)];
+    self.navigationItem.rightBarButtonItems = @[copyItem, clearItem];
+
+    _textView = [[UITextView alloc] initWithFrame:self.view.bounds];
+    _textView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _textView.backgroundColor = UIColor.blackColor;
+    _textView.textColor = UIColor.labelColor;
+    _textView.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+    _textView.editable = NO;
+    _textView.alwaysBounceVertical = YES;
+    _textView.textContainerInset = UIEdgeInsetsMake(12, 10, 24, 10);
+    [self.view addSubview:_textView];
+    [self reloadLogs];
+}
+
+- (void)reloadLogs {
+    NSArray<NSString *> *logs = XZGetLogs();
+    if (logs.count == 0) {
+        _textView.text = @"No log entries yet.";
+        return;
+    }
+    _textView.text = [logs componentsJoinedByString:@"\n"];
+    if (_textView.text.length > 0) {
+        NSRange bottom = NSMakeRange(_textView.text.length - 1, 1);
+        [_textView scrollRangeToVisible:bottom];
+    }
+}
+
+- (void)copyLogs {
+    UIPasteboard.generalPasteboard.string = _textView.text ?: @"";
+    UIAlertController *done = [UIAlertController alertControllerWithTitle:@"Copied"
+                                                                  message:@"Debug log copied to clipboard."
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [done addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:done animated:YES completion:nil];
+}
+
+- (void)clearLogs {
+    XZClearLogs();
+    [self reloadLogs];
+}
+
+@end
 
 static UIViewController *xzTopController(void) {
     UIWindow *key = nil;
@@ -54,11 +119,16 @@ void XZPresentSettings(void) {
         @{@"title": @"Features",
           @"footer": @"All changes take full effect after restarting TikTok.",
           @"rows": @[
-              @{@"t": @"Liquid glass", @"d": @"Tab bar, navigation, search and action buttons", @"k": XZKeyGlass},
+              @{@"t": @"Liquid glass", @"d": @"Tab bar, search, nav and backgrounded buttons", @"k": XZKeyGlass},
               @{@"t": @"Block ads", @"d": @"Hide splash, feed, comment and profile ads", @"k": XZKeyHideAds},
               @{@"t": @"OLED black", @"d": @"Turn dark grey and navy surfaces pure black", @"k": XZKeyOLED},
           ]},
     ];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
 }
 
 - (void)close {
@@ -84,26 +154,44 @@ void XZPresentSettings(void) {
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return (NSInteger)_sections.count + 1;
+    return (NSInteger)_sections.count + 2;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if ((NSUInteger)section == _sections.count) return 2;
+    if ((NSUInteger)section == _sections.count) return 1;
+    if ((NSUInteger)section == _sections.count + 1) return 2;
     return (NSInteger)[_sections[section][@"rows"] count];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if ((NSUInteger)section == _sections.count) return @"About";
+    if ((NSUInteger)section == _sections.count) return @"Diagnostics";
+    if ((NSUInteger)section == _sections.count + 1) return @"About";
     return _sections[section][@"title"];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if ((NSUInteger)section == _sections.count) return nil;
+    if ((NSUInteger)section == _sections.count) return @"Shows errors, hook status, and layout info.";
+    if ((NSUInteger)section == _sections.count + 1) return nil;
     return _sections[section][@"footer"];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     if ((NSUInteger)indexPath.section == _sections.count) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.textLabel.text = @"Debug log";
+        NSUInteger total = XZGetLogs().count;
+        NSUInteger errs = XZErrorCount();
+        if (errs > 0) {
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu err / %lu", (unsigned long)errs, (unsigned long)total];
+            cell.detailTextLabel.textColor = UIColor.systemRedColor;
+        } else {
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu entries", (unsigned long)total];
+        }
+        return cell;
+    }
+
+    if ((NSUInteger)indexPath.section == _sections.count + 1) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
         if (indexPath.row == 0) {
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -135,7 +223,12 @@ void XZPresentSettings(void) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if ((NSUInteger)indexPath.section == _sections.count && indexPath.row == 1) {
+    if ((NSUInteger)indexPath.section == _sections.count) {
+        XZDebugLogViewController *logVC = [[XZDebugLogViewController alloc] init];
+        [self.navigationController pushViewController:logVC animated:YES];
+        return;
+    }
+    if ((NSUInteger)indexPath.section == _sections.count + 1 && indexPath.row == 1) {
         XZResetPrefs();
         [tableView reloadData];
         [self promptRestart];

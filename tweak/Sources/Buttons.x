@@ -3,26 +3,40 @@
 #import <objc/runtime.h>
 #import "XZGlass.h"
 #import "XZPrefs.h"
+#import "XZLog.h"
 
 static const void *kXZChromeGlassKey = &kXZChromeGlassKey;
 static const void *kXZChromeFrameKey = &kXZChromeFrameKey;
+static const void *kXZChromeHasBgKey = &kXZChromeHasBgKey;
+static NSMutableSet<NSString *> *gLoggedClasses;
 
-static BOOL xzInsideTabBar(UIView *view) {
+static BOOL xzInsideExcludedArea(UIView *view) {
     for (UIView *walk = view; walk; walk = walk.superview) {
         if ([walk isKindOfClass:UITabBar.class]) return YES;
         NSString *name = NSStringFromClass(walk.class);
+        if ([name hasPrefix:@"XZ"]) return YES;
         if ([name isEqualToString:@"TTKTabBar"]
             || [name hasSuffix:@".TTKTabBar"]
             || [name containsString:@"TabBarButton"]
             || [name containsString:@"TabBarPlus"]) {
             return YES;
         }
+        // Never touch feed right-rail interaction buttons (like, comment, favorite/bookmark, share).
+        if ([name containsString:@"PlayInteraction"]
+            || [name containsString:@"DiggButton"]
+            || [name containsString:@"LikeButton"]
+            || [name containsString:@"CommentButton"]
+            || [name containsString:@"FavoriteButton"]
+            || [name containsString:@"FavouriteButton"]
+            || [name containsString:@"BookmarkButton"]
+            || [name containsString:@"CollectionButton"]
+            || [name containsString:@"ShareButton"]) {
+            return YES;
+        }
     }
     return NO;
 }
 
-// Leave bright/saturated brand CTA fills (e.g. TikTok red #FE2C55) untouched so
-// primary buttons keep crisp contrast.
 static BOOL xzIsSaturatedAccent(UIColor *color) {
     if (!color) return NO;
     CGFloat h = 0, s = 0, b = 0, a = 0;
@@ -30,26 +44,54 @@ static BOOL xzIsSaturatedAccent(UIColor *color) {
     return a > 0.5 && s > 0.45 && b > 0.35;
 }
 
-static BOOL xzHasSaturatedFill(UIView *view) {
-    if (xzIsSaturatedAccent(view.backgroundColor)) return YES;
+static BOOL xzIsVisibleFill(UIColor *color) {
+    if (!color) return NO;
+    CGFloat alpha = CGColorGetAlpha(color.CGColor);
+    if (alpha < 0.12) return NO;
+    return !xzIsSaturatedAccent(color);
+}
+
+static BOOL xzHasEligibleBackground(UIView *view, UIView *glass) {
+    // Remember confirmed background buttons so clearing their fill doesn't turn glass back off.
+    if ([objc_getAssociatedObject(view, kXZChromeHasBgKey) boolValue]) return YES;
+
+    if (xzIsSaturatedAccent(view.backgroundColor)) return NO;
     if (view.layer.backgroundColor) {
         UIColor *layerColor = [UIColor colorWithCGColor:view.layer.backgroundColor];
-        if (xzIsSaturatedAccent(layerColor)) return YES;
+        if (xzIsSaturatedAccent(layerColor)) return NO;
+    }
+
+    if (xzIsVisibleFill(view.backgroundColor)) return YES;
+    if (view.layer.backgroundColor && xzIsVisibleFill([UIColor colorWithCGColor:view.layer.backgroundColor])) {
+        return YES;
+    }
+
+    // Check immediate non-image/non-label backdrop subview.
+    CGSize size = view.bounds.size;
+    for (UIView *sub in view.subviews) {
+        if (sub == glass || sub.hidden || sub.alpha < 0.12) continue;
+        if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIImageView.class] || [sub isKindOfClass:UIControl.class]) {
+            continue;
+        }
+        if (sub.bounds.size.width >= size.width * 0.85 && sub.bounds.size.height >= size.height * 0.75) {
+            if (xzIsSaturatedAccent(sub.backgroundColor)) return NO;
+            if (xzIsVisibleFill(sub.backgroundColor)) {
+                sub.backgroundColor = UIColor.clearColor;
+                sub.opaque = NO;
+                sub.layer.backgroundColor = UIColor.clearColor.CGColor;
+                return YES;
+            }
+        }
     }
     return NO;
 }
 
 static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (!view || !view.window || view.hidden || view.alpha < 0.05) return;
-    if (XZIsOwnView(view) || xzInsideTabBar(view)) return;
+    if (xzInsideExcludedArea(view)) return;
 
     UIVisualEffectView *glass = objc_getAssociatedObject(view, kXZChromeGlassKey);
     if (!XZPref(XZKeyGlass)) {
-        if (glass) glass.hidden = YES;
-        return;
-    }
-
-    if (!search && xzHasSaturatedFill(view)) {
         if (glass) glass.hidden = YES;
         return;
     }
@@ -59,8 +101,14 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (search) {
         if (size.height > 64) return;
     } else {
-        if (size.height > 58 || size.width > 260) return;
+        if (size.height > 58 || size.width > 280) return;
     }
+
+    if (!xzHasEligibleBackground(view, glass)) {
+        if (glass) glass.hidden = YES;
+        return;
+    }
+    objc_setAssociatedObject(view, kXZChromeHasBgKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if (!glass) {
         glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
@@ -90,9 +138,16 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     view.layer.backgroundColor = UIColor.clearColor.CGColor;
     view.layer.borderWidth = 0;
     view.opaque = NO;
+
+    NSString *clsName = NSStringFromClass(view.class);
+    if (!gLoggedClasses) gLoggedClasses = [NSMutableSet set];
+    if (gLoggedClasses.count < 12 && ![gLoggedClasses containsObject:clsName]) {
+        [gLoggedClasses addObject:clsName];
+        XZLog(@"glass button: %@ (%.0fx%.0f)", clsName, size.width, size.height);
+    }
 }
 
-// Navigation & close/back/search circle buttons
+// Navigation & close/back/search circle buttons (only when they have a background)
 %group XZNavIcon
 %hook TUXNavBarIconButtonItemView
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
@@ -172,7 +227,8 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %end
 %end
 
-// Broad TikTok button classes (still skips saturated brand CTAs and tab bar buttons)
+// Backgrounded pill/capsule/action buttons across TikTok.
+// Feed Like, Comment, Favorite/Bookmark, and Share buttons are strictly excluded.
 %group XZTuxButton
 %hook TUXButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
@@ -181,6 +237,18 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 
 %group XZTuxSwiftButton
 %hook TUXSwiftButton
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
+%group XZTuxCapsule
+%hook TUXSingleCapsuleButton
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
+%group XZTuxStyled
+%hook TUXStyledButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
@@ -197,26 +265,8 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %end
 %end
 
-%group XZAweAnimatedButton
-%hook AWEAnimatedButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
 %group XZAweCircledButton
 %hook AWECircledButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
-%end
-%end
-
-%group XZAweHighlightButton
-%hook AWEHighlightAnimationButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZAweFeedVideoButton
-%hook AWEFeedVideoButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
 %end
 %end
@@ -224,12 +274,6 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %group XZAweImageRightButton
 %hook AWEImageRightButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZAweDownloadButton
-%hook AWEDonwloadAnimationButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
 %end
 %end
 
@@ -245,52 +289,9 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %end
 %end
 
-// Pills, capsules & action buttons across TikTok
-%group XZTuxCapsule
-%hook TUXSingleCapsuleButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZTuxStyled
-%hook TUXStyledButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
 %group XZNaviPill
 %hook TTKNaviPillButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZCollection
-%hook AWECollectionButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZEnhancedCollection
-%hook AWEEnhancedCollectionButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZPublishShare
-%hook AWEPublishShareButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZEncourageShare
-%hook AWEEncourageShareButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZTacoBot
-%hook AWEFeedTikBotButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
 %end
 %end
 
@@ -306,32 +307,8 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %end
 %end
 
-%group XZDetailFav
-%hook TTKDetailCollectionFavoriteButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
 %group XZDetailsAction
 %hook TTKDetailsActionButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZCommentAnimated
-%hook TTKCommentAnimatedButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
-%end
-%end
-
-%group XZCommentDislike
-%hook TTKCommentDislikeAnimatedButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
-%end
-%end
-
-%group XZCommentShareStory
-%hook TTKCommentShareToStoryButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
@@ -339,18 +316,6 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %group XZCommentSearch
 %hook TTKCommentSearchEntranceButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZCommentEmoji
-%hook TTKCommentInputViewEmojiButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
-%end
-%end
-
-%group XZCommentAt
-%hook TTKCommentInputViewAtButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
 %end
 %end
 
@@ -390,9 +355,9 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %end
 %end
 
-%group XZQuickShare
-%hook TTKCIShareQuickShareButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%group XZTacoBot
+%hook AWEFeedTikBotButton
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
 %end
 %end
 
@@ -412,39 +377,24 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (NSClassFromString(@"TTKSearchBarCapsuleView")) %init(XZSearchCapsule);
     if (NSClassFromString(@"TUXButton")) %init(XZTuxButton);
     if (NSClassFromString(@"TUXSwiftButton")) %init(XZTuxSwiftButton);
-    if (NSClassFromString(@"AWEUIButton")) %init(XZAweUIButton);
-    if (NSClassFromString(@"AWEButton")) %init(XZAweButton);
-    if (NSClassFromString(@"AWEAnimatedButton")) %init(XZAweAnimatedButton);
-    if (NSClassFromString(@"AWECircledButton")) %init(XZAweCircledButton);
-    if (NSClassFromString(@"AWEHighlightAnimationButton")) %init(XZAweHighlightButton);
-    if (NSClassFromString(@"AWEFeedVideoButton")) %init(XZAweFeedVideoButton);
-    if (NSClassFromString(@"AWEImageRightButton")) %init(XZAweImageRightButton);
-    if (NSClassFromString(@"AWEDonwloadAnimationButton")) %init(XZAweDownloadButton);
-    if (NSClassFromString(@"AWESlidingTabButton")) %init(XZAweSlidingTabButton);
-    if (NSClassFromString(@"TTKRelationButton")) %init(XZRelationButton);
     if (NSClassFromString(@"TUXSingleCapsuleButton")) %init(XZTuxCapsule);
     if (NSClassFromString(@"TUXStyledButton")) %init(XZTuxStyled);
+    if (NSClassFromString(@"AWEUIButton")) %init(XZAweUIButton);
+    if (NSClassFromString(@"AWEButton")) %init(XZAweButton);
+    if (NSClassFromString(@"AWECircledButton")) %init(XZAweCircledButton);
+    if (NSClassFromString(@"AWEImageRightButton")) %init(XZAweImageRightButton);
+    if (NSClassFromString(@"AWESlidingTabButton")) %init(XZAweSlidingTabButton);
+    if (NSClassFromString(@"TTKRelationButton")) %init(XZRelationButton);
     if (NSClassFromString(@"TTKNaviPillButton")) %init(XZNaviPill);
-    if (NSClassFromString(@"AWECollectionButton")) %init(XZCollection);
-    if (NSClassFromString(@"AWEEnhancedCollectionButton")) %init(XZEnhancedCollection);
-    if (NSClassFromString(@"AWEPublishShareButton")) %init(XZPublishShare);
-    if (NSClassFromString(@"AWEEncourageShareButton")) %init(XZEncourageShare);
-    if (NSClassFromString(@"AWEFeedTikBotButton")) %init(XZTacoBot);
     if (NSClassFromString(@"AWEUserActionSheetButton")) %init(XZActionSheetBtn);
     if (NSClassFromString(@"AWEUIListCellActionButton")) %init(XZListCellAction);
-    if (NSClassFromString(@"TTKDetailCollectionFavoriteButton")) %init(XZDetailFav);
     if (NSClassFromString(@"TTKDetailsActionButton")) %init(XZDetailsAction);
-    if (NSClassFromString(@"TTKCommentAnimatedButton")) %init(XZCommentAnimated);
-    if (NSClassFromString(@"TTKCommentDislikeAnimatedButton")) %init(XZCommentDislike);
-    if (NSClassFromString(@"TTKCommentShareToStoryButton")) %init(XZCommentShareStory);
     if (NSClassFromString(@"TTKCommentSearchEntranceButton")) %init(XZCommentSearch);
-    if (NSClassFromString(@"TTKCommentInputViewEmojiButton")) %init(XZCommentEmoji);
-    if (NSClassFromString(@"TTKCommentInputViewAtButton")) %init(XZCommentAt);
     if (NSClassFromString(@"TTKCommentInteractionReplyButton")) %init(XZCommentReply);
     if (NSClassFromString(@"TTKECProductCardButton")) %init(XZProductCardBtn);
     if (NSClassFromString(@"TTKECScrollToTopButton")) %init(XZScrollTop);
     if (NSClassFromString(@"TTKECSEAScrollToTopButton")) %init(XZSEAScrollTop);
     if (NSClassFromString(@"TTKCapCutEntranceButton")) %init(XZCapCutEnt);
     if (NSClassFromString(@"TTKAutoCutEntranceButton")) %init(XZAutoCutEnt);
-    if (NSClassFromString(@"TTKCIShareQuickShareButton")) %init(XZQuickShare);
+    if (NSClassFromString(@"AWEFeedTikBotButton")) %init(XZTacoBot);
 }
