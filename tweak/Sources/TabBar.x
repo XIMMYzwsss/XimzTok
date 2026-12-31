@@ -2,255 +2,111 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import "XZGlass.h"
-#import "XZLog.h"
 #import "XZPrefs.h"
+#import "XZLog.h"
 
-static char kGlassKey;
-static BOOL sg_loggedBar;
-static CFTimeInterval sg_lastScan;
+static const void *kXZTabBarGlassKey = &kXZTabBarGlassKey;
+static const void *kXZTabBarSizeKey = &kXZTabBarSizeKey;
 
-static void eachView(UIView *view, void (^fn)(UIView *)) {
-    if (!view) return;
-    fn(view);
-    for (UIView *sub in view.subviews) eachView(sub, fn);
-}
-
-static BOOL isTabButton(UIView *view) {
+static BOOL xzIsTabBarChrome(UIView *view, UIView *bar) {
+    if (!view || view == bar) return NO;
     NSString *name = NSStringFromClass(view.class);
-    return [name containsString:@"TabBarButton"]
-        || [name containsString:@"TabBarPlus"]
-        || [name isEqualToString:@"AWETabBarPlusButton"];
-}
-
-static BOOL isBarChrome(UIView *view) {
-    NSString *name = NSStringFromClass(view.class);
-    if ([name containsString:@"TabBarBackground"] || [name containsString:@"TabBarGradient"] || [name containsString:@"TabBarBlur"]) return YES;
-    if ([view isKindOfClass:UIVisualEffectView.class]) return YES;
-    if (view.bounds.size.height > 0 && view.bounds.size.height <= 1.5 && view.bounds.size.width >= 40) return YES;
+    if ([name containsString:@"TabBarBackground"]
+        || [name containsString:@"TabBarBlur"]
+        || [name containsString:@"TabBarGradient"]) {
+        return YES;
+    }
+    // Thin top hairline separator.
+    if (view.bounds.size.height > 0 && view.bounds.size.height <= 1.5
+        && view.bounds.size.width >= bar.bounds.size.width * 0.5) {
+        return YES;
+    }
     return NO;
 }
 
-static NSUInteger visibleTabButtons(UIView *bar) {
-    __block NSUInteger count = 0;
-    eachView(bar, ^(UIView *view) {
-        if (view == bar || view.hidden || view.alpha < 0.05) return;
-        if (isTabButton(view)) count++;
-    });
-    return count;
-}
+static void xzUpdateTabBarGlass(UIView *bar) {
+    if (!bar || !bar.window || bar.hidden || bar.alpha < 0.05) return;
 
-static UIView *findTabBar(UIWindow *window) {
-    Class named = NSClassFromString(@"TTKTabBar");
-    __block UIView *found = nil;
-    eachView(window, ^(UIView *view) {
-        if (found || view.hidden || view.alpha < 0.05) return;
-        BOOL match = (named && [view isKindOfClass:named]) || [view isKindOfClass:UITabBar.class];
-        if (!match) {
-            NSString *name = NSStringFromClass(view.class);
-            match = [name isEqualToString:@"TTKTabBar"] || [name hasSuffix:@".TTKTabBar"];
-        }
-        if (!match) return;
-        if (visibleTabButtons(view) < 3) return;
-        found = view;
-    });
-    return found;
-}
+    UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
+    if (!XZGlassEnabled(XZKeyGlassTabBar)) {
+        if (glass) glass.hidden = YES;
+        return;
+    }
 
-static BOOL isPlusButton(UIView *view) {
-    NSString *name = NSStringFromClass(view.class);
-    return [name containsString:@"Plus"] || [name containsString:@"Shoot"];
-}
+    CGSize size = bar.bounds.size;
+    if (size.width < 180 || size.height < 40) return;
 
-static CGRect iconUnion(UIView *bar, BOOL includePlus) {
-    __block CGRect united = CGRectNull;
-    eachView(bar, ^(UIView *view) {
-        if (view == bar || view.hidden || view.alpha < 0.05 || !isTabButton(view)) return;
-        if (!includePlus && isPlusButton(view)) return;
-        if (view.bounds.size.width < 18 || view.bounds.size.height < 18) return;
-        CGRect frame = [view convertRect:view.bounds toView:bar];
-        united = CGRectIsNull(united) ? frame : CGRectUnion(united, frame);
-    });
-    return united;
-}
-
-static void hideChrome(UIView *bar) {
+    // Clear only the bar's own solid background and hairline/blur chrome.
+    // Never shift icons with transforms or hide buttons/badges.
     bar.backgroundColor = UIColor.clearColor;
     bar.opaque = NO;
-    bar.layer.backgroundColor = UIColor.clearColor.CGColor;
-    bar.layer.borderWidth = 0;
-    eachView(bar, ^(UIView *view) {
-        if (view == bar) return;
-        if (objc_getAssociatedObject(bar, &kGlassKey) == view) return;
-        if (isTabButton(view)) return;
-        NSString *name = NSStringFromClass(view.class);
-        if ([name hasPrefix:@"XZ"]) return;
-        BOOL chrome = isBarChrome(view);
-        BOOL plate = view.bounds.size.width >= bar.bounds.size.width * 0.72
-            && view.bounds.size.height >= 24
-            && ![view isKindOfClass:UIControl.class]
-            && ![view isKindOfClass:UILabel.class]
-            && ![view isKindOfClass:UIImageView.class];
-        if (!chrome && !plate) return;
-        view.hidden = chrome;
-        view.alpha = chrome ? 0 : view.alpha;
-        view.backgroundColor = UIColor.clearColor;
-        view.opaque = NO;
-        view.layer.backgroundColor = UIColor.clearColor.CGColor;
-        if ([view isKindOfClass:UIVisualEffectView.class]) {
-            ((UIVisualEffectView *)view).effect = nil;
+    for (UIView *sub in bar.subviews) {
+        if (sub == glass) continue;
+        if (xzIsTabBarChrome(sub, bar)) {
+            sub.hidden = YES;
+            sub.alpha = 0;
         }
-    });
-}
-
-static void resetButtonShift(UIView *bar) {
-    eachView(bar, ^(UIView *view) {
-        if (isTabButton(view)) view.transform = CGAffineTransformIdentity;
-    });
-}
-
-static void hideGlass(UIView *bar) {
-    UIVisualEffectView *glass = objc_getAssociatedObject(bar, &kGlassKey);
-    if (glass) glass.hidden = YES;
-    resetButtonShift(bar);
-}
-
-static void centerIconsInGlass(UIView *bar, UIView *glass) {
-    CGFloat glassMid = CGRectGetMidY(glass.frame);
-    eachView(bar, ^(UIView *view) {
-        if (view == bar || !isTabButton(view) || view.hidden || view.alpha < 0.05) return;
-        CGRect frame = [view convertRect:view.bounds toView:bar];
-        CGFloat dy = glassMid - CGRectGetMidY(frame);
-        view.transform = CGAffineTransformMakeTranslation(0, dy);
-    });
-}
-
-static BOOL barIsShowing(UIView *bar, UIWindow *window) {
-    if (!bar || !window || bar.hidden || bar.alpha < 0.05) return NO;
-    if (visibleTabButtons(bar) < 3) return NO;
-    CGRect frame = [bar convertRect:bar.bounds toView:window];
-    if (CGRectGetMaxY(frame) < window.bounds.size.height - 24) return NO;
-    if (CGRectGetMinY(frame) > window.bounds.size.height - 20) return NO;
-    return YES;
-}
-
-static void applyGlass(UIView *bar, UIWindow *window) {
-    if (!XZGlassOn(XZKeyGlassTabBar)) {
-        hideGlass(bar);
-        return;
-    }
-    if (!barIsShowing(bar, window)) {
-        hideGlass(bar);
-        return;
-    }
-    resetButtonShift(bar);
-    CGRect icons = iconUnion(bar, YES);
-    CGRect row = iconUnion(bar, NO);
-    if (CGRectIsNull(row)) row = icons;
-    if (CGRectIsNull(icons) || icons.size.width < 80 || CGRectIsNull(row)) {
-        hideGlass(bar);
-        return;
     }
 
-    hideChrome(bar);
-
-    UIVisualEffectView *glass = objc_getAssociatedObject(bar, &kGlassKey);
-    UIVisualEffect *effect = XZExistingGlassEffect(window) ?: XZGlassEffect();
     if (!glass) {
-        glass = [[UIVisualEffectView alloc] initWithEffect:effect];
+        glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
         glass.userInteractionEnabled = NO;
         glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        objc_setAssociatedObject(bar, &kGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (glass.effect != effect && effect) {
-        glass.effect = effect;
+        glass.layer.borderWidth = 0.5;
+        glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+        objc_setAssociatedObject(bar, kXZTabBarGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    if (glass.superview != bar) {
+        [bar insertSubview:glass atIndex:0];
+    } else if (bar.subviews.firstObject != glass) {
+        [bar sendSubviewToBack:glass];
+    }
+
+    CGFloat bottomInset = bar.safeAreaInsets.bottom;
+    CGFloat contentHeight = MAX(48.0, size.height - bottomInset);
+    CGFloat capsuleHeight = MIN(56.0, MAX(48.0, contentHeight - 2.0));
+    CGFloat horizontalMargin = 14.0;
+    CGFloat width = MAX(100.0, size.width - horizontalMargin * 2.0);
+    CGFloat y = MAX(0.0, (contentHeight - capsuleHeight) * 0.5);
+
+    CGRect target = CGRectMake(horizontalMargin, y, width, capsuleHeight);
+    NSValue *prev = objc_getAssociatedObject(bar, kXZTabBarSizeKey);
+    if (!prev || !CGRectEqualToRect(prev.CGRectValue, target)) {
+        glass.frame = target;
+        XZShapeGlass(glass, capsuleHeight * 0.5, YES);
+        objc_setAssociatedObject(bar, kXZTabBarSizeKey, [NSValue valueWithCGRect:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     glass.hidden = NO;
-    if (glass.superview != bar) [bar insertSubview:glass atIndex:0];
-    else if (bar.subviews.firstObject != glass) [bar insertSubview:glass atIndex:0];
-
-    CGFloat height = MAX(52, row.size.height + 10);
-    CGFloat width = MIN(bar.bounds.size.width - 16, icons.size.width + 20);
-    CGFloat x = CGRectGetMidX(icons) - width / 2.0;
-    // Drop the capsule toward the original bar, then keep the icons in its center.
-    CGFloat y = CGRectGetMidY(row) - height / 2.0 + 14;
-    if (x < 8) x = 8;
-    if (x + width > bar.bounds.size.width - 8) x = bar.bounds.size.width - 8 - width;
-    if (y + height > bar.bounds.size.height - 2) y = bar.bounds.size.height - 2 - height;
-    if (y < 0) y = 0;
-    glass.frame = CGRectMake(x, y, width, height);
-    XZShapeGlass(glass, height / 2.0, YES);
-    centerIconsInGlass(bar, glass);
-
-    if (!sg_loggedBar) {
-        sg_loggedBar = YES;
-        XZLog(@"tab bar %@ icons %.0fx%.0f glass %.0fx%.0f", NSStringFromClass(bar.class), icons.size.width, icons.size.height, width, height);
-    }
 }
-
-void XZTabBarApply(UIWindow *window) {
-    if (!window || window.bounds.size.height < 200) return;
-    CFTimeInterval now = CACurrentMediaTime();
-    if (now - sg_lastScan < 0.15) return;
-    sg_lastScan = now;
-    UIView *bar = findTabBar(window);
-    if (bar) applyGlass(bar, window);
-}
-
-%hook UIWindow
-- (void)layoutSubviews {
-    %orig;
-    XZTabBarApply((UIWindow *)self);
-}
-%end
 
 %hook UITabBar
 - (void)layoutSubviews {
     %orig;
-    UIView *bar = (UIView *)self;
-    if (bar.window) applyGlass(bar, bar.window);
-}
-- (void)setHidden:(BOOL)hidden {
-    %orig;
-    if (self.window) applyGlass((UIView *)self, self.window);
-}
-- (void)setAlpha:(CGFloat)alpha {
-    %orig;
-    if (self.window) applyGlass((UIView *)self, self.window);
+    xzUpdateTabBarGlass(self);
 }
 - (void)setBackgroundColor:(UIColor *)color {
-    %orig(XZGlassOn(XZKeyGlassTabBar) ? UIColor.clearColor : color);
+    %orig(XZGlassEnabled(XZKeyGlassTabBar) ? UIColor.clearColor : color);
 }
 %end
 
-%group XZNamedBars
+%group XZTTKTabBar
 %hook TTKTabBar
 - (void)layoutSubviews {
     %orig;
-    UIView *bar = (UIView *)self;
-    if (bar.window) applyGlass(bar, bar.window);
-}
-- (void)setHidden:(BOOL)hidden {
-    %orig;
-    UIView *bar = (UIView *)self;
-    if (bar.window) applyGlass(bar, bar.window);
-}
-- (void)setAlpha:(CGFloat)alpha {
-    %orig;
-    UIView *bar = (UIView *)self;
-    if (bar.window) applyGlass(bar, bar.window);
+    xzUpdateTabBarGlass((UIView *)self);
 }
 - (void)setBackgroundColor:(UIColor *)color {
-    %orig(XZGlassOn(XZKeyGlassTabBar) ? UIColor.clearColor : color);
+    %orig(XZGlassEnabled(XZKeyGlassTabBar) ? UIColor.clearColor : color);
 }
 %end
 %end
 
 %ctor {
     %init;
-    if (NSClassFromString(@"TTKTabBar")) %init(XZNamedBars);
-    XZRequireClasses(@[
-        @"TTKTabBar",
-        @"TTKTabBarButton",
-        @"TTKTabBarBlurView",
-    ]);
-    XZLog(@"tab bar glass is on, UIGlassEffect %@", NSClassFromString(@"UIGlassEffect") ? @"available" : @"missing");
+    if (NSClassFromString(@"TTKTabBar")) {
+        %init(XZTTKTabBar);
+    } else {
+        XZLog(@"TTKTabBar not found; using UITabBar hook only");
+    }
 }

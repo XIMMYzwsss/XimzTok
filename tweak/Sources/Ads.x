@@ -1,18 +1,8 @@
 #import <UIKit/UIKit.h>
-#import <objc/message.h>
 #import <string.h>
-#import "XZLog.h"
 #import "XZPrefs.h"
 
-static BOOL sg_loggedAds;
-
-static void eachView(UIView *view, void (^fn)(UIView *)) {
-    if (!view) return;
-    fn(view);
-    for (UIView *sub in view.subviews) eachView(sub, fn);
-}
-
-static BOOL modelIsAd(id model) {
+static BOOL xzModelIsAd(id model) {
     if (!model || !XZPref(XZKeyHideAds)) return NO;
     NSArray<NSString *> *selectors = @[
         @"isAds",
@@ -23,74 +13,55 @@ static BOOL modelIsAd(id model) {
         @"isBiddingAdVideo",
         @"isNoAccountAd",
     ];
-    for (NSString *selName in selectors) {
-        SEL sel = NSSelectorFromString(selName);
+    for (NSString *name in selectors) {
+        SEL sel = NSSelectorFromString(name);
         if (![model respondsToSelector:sel]) continue;
         NSMethodSignature *sig = [model methodSignatureForSelector:sel];
         if (!sig || strcmp(sig.methodReturnType, @encode(BOOL)) != 0) continue;
         NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
         inv.selector = sel;
         [inv invokeWithTarget:model];
-        BOOL result = NO;
-        [inv getReturnValue:&result];
-        if (result) return YES;
+        BOOL value = NO;
+        [inv getReturnValue:&value];
+        if (value) return YES;
     }
     return NO;
 }
 
-static id filteredList(id list) {
-    if (![list isKindOfClass:NSArray.class]) return list;
-    NSMutableArray *kept = [NSMutableArray array];
-    BOOL changed = NO;
-    for (id model in (NSArray *)list) {
-        if (modelIsAd(model)) {
-            changed = YES;
-            continue;
+// Returns a new filtered array without mutating the backing NSMutableArray in place,
+// avoiding index-out-of-bounds crashes during table/collection view updates.
+static id xzFilterAdList(id list) {
+    if (!XZPref(XZKeyHideAds) || ![list isKindOfClass:NSArray.class]) return list;
+    NSArray *array = (NSArray *)list;
+    BOOL found = NO;
+    for (id item in array) {
+        if (xzModelIsAd(item)) {
+            found = YES;
+            break;
         }
-        [kept addObject:model];
     }
-    if (!changed) return list;
-    if ([list isKindOfClass:NSMutableArray.class]) {
-        [(NSMutableArray *)list setArray:kept];
-        return list;
+    if (!found) return list;
+    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:array.count];
+    for (id item in array) {
+        if (!xzModelIsAd(item)) [kept addObject:item];
     }
     return kept;
 }
 
-static BOOL isAdChrome(UIView *view) {
+static BOOL xzIsAdView(UIView *view) {
+    if (!view) return NO;
     NSString *name = NSStringFromClass(view.class);
     return [name containsString:@"BDASplash"]
         || [name containsString:@"AwesomeSplash"]
         || [name containsString:@"SplashAd"]
-        || [name containsString:@"FeedAdDisclaimer"]
-        || [name containsString:@"FeedDetailAdOperation"]
-        || [name containsString:@"AdOperationView"]
-        || [name containsString:@"CommerceAd"]
         || [name isEqualToString:@"AWESplashFakeLaunchScreenView"];
 }
 
-static void hideAdViews(UIWindow *window) {
-    if (!window || !XZPref(XZKeyHideAds)) return;
-    eachView(window, ^(UIView *view) {
-        if (!isAdChrome(view) || view.hidden) return;
-        view.hidden = YES;
-        view.alpha = 0;
-        view.userInteractionEnabled = NO;
-        if (!sg_loggedAds) {
-            sg_loggedAds = YES;
-            XZLog(@"hid ad view %@", NSStringFromClass(view.class));
-        }
-    });
-}
-
+// O(1) check on newly added window subviews only — never recursively walks the view tree.
 %hook UIWindow
-- (void)layoutSubviews {
-    %orig;
-    hideAdViews((UIWindow *)self);
-}
 - (void)didAddSubview:(UIView *)subview {
     %orig;
-    if (XZPref(XZKeyHideAds) && isAdChrome(subview)) {
+    if (XZPref(XZKeyHideAds) && xzIsAdView(subview)) {
         subview.hidden = YES;
         subview.alpha = 0;
         subview.userInteractionEnabled = NO;
@@ -101,7 +72,7 @@ static void hideAdViews(UIWindow *window) {
 %group XZListAds
 %hook AWEListDataController
 - (id)dataSource {
-    return filteredList(%orig);
+    return xzFilterAdList(%orig);
 }
 %end
 %end
@@ -109,7 +80,16 @@ static void hideAdViews(UIWindow *window) {
 %group XZHotAds
 %hook AWEHotListDataController
 - (id)dataSource {
-    return filteredList(%orig);
+    return xzFilterAdList(%orig);
+}
+%end
+%end
+
+%group XZAwemeModel
+%hook AWEAwemeModel
+- (id)initWithDictionary:(id)dict error:(id *)error {
+    id orig = %orig;
+    return orig && xzModelIsAd(orig) ? nil : orig;
 }
 %end
 %end
@@ -133,10 +113,19 @@ static void hideAdViews(UIWindow *window) {
 - (BOOL)shouldShowAwesomeSplash {
     return XZPref(XZKeyHideAds) ? NO : %orig;
 }
+- (BOOL)hasAwesomeSplash {
+    return XZPref(XZKeyHideAds) ? NO : %orig;
+}
+- (BOOL)canShowSplashWithTabType:(NSInteger)tab {
+    return XZPref(XZKeyHideAds) ? NO : %orig;
+}
 - (BOOL)canShowSplashModelWithSplashID:(id)splashID {
     return XZPref(XZKeyHideAds) ? NO : %orig;
 }
 - (BOOL)canAwesomeSplashShow {
+    return XZPref(XZKeyHideAds) ? NO : %orig;
+}
+- (BOOL)likelyShowSplashInColdLaunch {
     return XZPref(XZKeyHideAds) ? NO : %orig;
 }
 - (void)showAwesomeSplash {
@@ -153,22 +142,6 @@ static void hideAdViews(UIWindow *window) {
 - (BOOL)shouldShowSplashAccordingToUDP {
     return XZPref(XZKeyHideAds) ? NO : %orig;
 }
-%end
-%end
-
-%group XZMoreSplash
-%hook AWEAwesomeSplashManager
-- (BOOL)hasAwesomeSplash {
-    return XZPref(XZKeyHideAds) ? NO : %orig;
-}
-- (BOOL)canShowSplashWithTabType:(NSInteger)tab {
-    return XZPref(XZKeyHideAds) ? NO : %orig;
-}
-- (BOOL)likelyShowSplashInColdLaunch {
-    return XZPref(XZKeyHideAds) ? NO : %orig;
-}
-%end
-%hook BDASplashManager
 - (BOOL)shouldShowSplashAccordingToUDPAndPreloadData:(id)data {
     return XZPref(XZKeyHideAds) ? NO : %orig;
 }
@@ -245,25 +218,13 @@ static void hideAdViews(UIWindow *window) {
 %end
 %end
 
-// Ad videos are dropped while the feed JSON is parsed, so they never reach the player.
-%group XZAwemeModel
-%hook AWEAwemeModel
-- (id)initWithDictionary:(id)dictionary error:(id *)error {
-    id orig = %orig;
-    return orig && modelIsAd(orig) ? nil : orig;
-}
-%end
-%end
-
 %ctor {
     %init;
     if (NSClassFromString(@"AWEListDataController")) %init(XZListAds);
     if (NSClassFromString(@"AWEHotListDataController")) %init(XZHotAds);
+    if (NSClassFromString(@"AWEAwemeModel")) %init(XZAwemeModel);
     if (NSClassFromString(@"AWESplashManager")) %init(XZSplashManager);
-    if (NSClassFromString(@"AWEAwesomeSplashManager")) {
-        %init(XZAwesomeSplash);
-        %init(XZMoreSplash);
-    }
+    if (NSClassFromString(@"AWEAwesomeSplashManager")) %init(XZAwesomeSplash);
     if (NSClassFromString(@"BDASplashManager")) %init(XZBDASplash);
     if (NSClassFromString(@"TTAdSplashUDPManager")) %init(XZUDPSplash);
     if (NSClassFromString(@"TTKSplashSDKi18NNewAdapter")) %init(XZSplashAdapter);
@@ -273,6 +234,4 @@ static void hideAdViews(UIWindow *window) {
     if (NSClassFromString(@"AWECommentListHeaderView")) %init(XZCommentHeaderAds);
     if (NSClassFromString(@"TTKCommentADGuideViewComponent")) %init(XZCommentGuideAds);
     if (NSClassFromString(@"TTKCommerceInteractionMidRollLongVideoManager")) %init(XZMidRoll);
-    if (NSClassFromString(@"AWEAwemeModel")) %init(XZAwemeModel);
-    XZLog(@"ad blocking is %@", XZPref(XZKeyHideAds) ? @"on" : @"off");
 }

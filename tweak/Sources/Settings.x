@@ -3,7 +3,6 @@
 #import "XZSettings.h"
 #import "XZLog.h"
 
-// TikTok's own settings classes. Only the members used here are declared.
 @interface AWESettingItemModel : NSObject
 - (instancetype)initWithIdentifier:(NSString *)identifier;
 @property (nonatomic, copy) NSString *identifier;
@@ -23,14 +22,16 @@
 @property (nonatomic, strong) NSArray *modelsArray;
 @property (nonatomic, strong) id context;
 - (void)insertModel:(id)model atIndex:(NSInteger)index animated:(BOOL)animated;
-- (void)xzAddRow;
+- (void)xzInsertSettingsRowIfNeeded;
 @end
 
-static NSString *const kXZRowID = @"ximztok_settings";
+static NSString *const kXZSettingsRowID = @"ximztok_settings";
+static const void *kXZTabGestureKey = &kXZTabGestureKey;
 
+%group XZSettingsRow
 %hook TTKSettingsBaseCellPlugin
 - (void)didSelectItemAtIndex:(NSInteger)index {
-    if ([self.itemModel.identifier isEqualToString:kXZRowID]) {
+    if ([self.itemModel.identifier isEqualToString:kXZSettingsRowID]) {
         XZPresentSettings();
         return;
     }
@@ -41,55 +42,67 @@ static NSString *const kXZRowID = @"ximztok_settings";
 %hook AWESettingsNormalSectionViewModel
 - (void)viewDidLoad {
     %orig;
-    if ([self.sectionIdentifier isEqualToString:@"account"]) [self xzAddRow];
+    if ([self.sectionIdentifier isEqualToString:@"account"]) [self xzInsertSettingsRowIfNeeded];
 }
 - (void)setModelsArray:(NSArray *)modelsArray {
     %orig;
-    if ([self.sectionIdentifier isEqualToString:@"account"]) [self xzAddRow];
+    if ([self.sectionIdentifier isEqualToString:@"account"]) [self xzInsertSettingsRowIfNeeded];
 }
 %new
-- (void)xzAddRow {
+- (void)xzInsertSettingsRowIfNeeded {
     Class pluginClass = NSClassFromString(@"TTKSettingsBaseCellPlugin");
     Class itemClass = NSClassFromString(@"AWESettingItemModel");
-    if (!pluginClass || !itemClass) {
-        XZLog(@"settings row skipped, plugin %@ item %@", pluginClass ? @"ok" : @"missing", itemClass ? @"ok" : @"missing");
-        return;
-    }
+    if (!pluginClass || !itemClass) return;
+
     for (id existing in self.modelsArray) {
         if (![existing isKindOfClass:pluginClass]) continue;
-        if ([((TTKSettingsBaseCellPlugin *)existing).itemModel.identifier isEqualToString:kXZRowID]) return;
+        AWESettingItemModel *item = ((TTKSettingsBaseCellPlugin *)existing).itemModel;
+        if ([item.identifier isEqualToString:kXZSettingsRowID]) return;
     }
-    TTKSettingsBaseCellPlugin *cell = [[pluginClass alloc] initWithPluginContext:self.context];
-    AWESettingItemModel *item = [[itemClass alloc] initWithIdentifier:kXZRowID];
+
+    TTKSettingsBaseCellPlugin *plugin = [[pluginClass alloc] initWithPluginContext:self.context];
+    AWESettingItemModel *item = [[itemClass alloc] initWithIdentifier:kXZSettingsRowID];
     item.title = @"XimzTok";
-    item.detail = @"Liquid glass and ad blocking";
-    item.iconImage = [[UIImage systemImageNamed:@"sparkles"] imageWithTintColor:UIColor.systemGrayColor
-                                                                  renderingMode:UIImageRenderingModeAlwaysOriginal];
+    item.detail = @"Liquid glass, OLED and ad blocking";
+    UIImage *icon = [UIImage systemImageNamed:@"sparkles"];
+    if (icon) {
+        item.iconImage = [icon imageWithTintColor:UIColor.systemGrayColor
+                                    renderingMode:UIImageRenderingModeAlwaysOriginal];
+    }
     item.type = 99;
-    cell.itemModel = item;
-    [self insertModel:cell atIndex:0 animated:NO];
-    XZLog(@"added XimzTok row to settings section %@", self.sectionIdentifier);
+    plugin.itemModel = item;
+    [self insertModel:plugin atIndex:0 animated:NO];
 }
 %end
+%end
 
-static const void *kXZTabGestureKey = &kXZTabGestureKey;
+static void xzAttachFallbackGesture(UIView *bar) {
+    if (!bar || !bar.window || objc_getAssociatedObject(bar, kXZTabGestureKey)) return;
+    objc_setAssociatedObject(bar, kXZTabGestureKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc]
+        initWithTarget:bar action:@selector(xzHandleTabBarLongPress:)];
+    press.minimumPressDuration = 2.0;
+    [bar addGestureRecognizer:press];
+}
 
-// Fallback entry: long-press the tab bar for two seconds.
 %hook UITabBar
 - (void)didMoveToWindow {
     %orig;
-    if (!self.window || objc_getAssociatedObject(self, kXZTabGestureKey)) return;
-    objc_setAssociatedObject(self, kXZTabGestureKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(xzTabLongPress:)];
-    press.minimumPressDuration = 2.0;
-    [self addGestureRecognizer:press];
+    xzAttachFallbackGesture(self);
 }
 %new
-- (void)xzTabLongPress:(UILongPressGestureRecognizer *)press {
+- (void)xzHandleTabBarLongPress:(UILongPressGestureRecognizer *)press {
     if (press.state == UIGestureRecognizerStateBegan) XZPresentSettings();
 }
 %end
 
 %ctor {
     %init;
+    if (NSClassFromString(@"TTKSettingsBaseCellPlugin")
+        && NSClassFromString(@"AWESettingItemModel")
+        && NSClassFromString(@"AWESettingsNormalSectionViewModel")) {
+        %init(XZSettingsRow);
+    } else {
+        XZLog(@"settings row classes missing; long-press fallback active");
+    }
 }
