@@ -2,10 +2,12 @@
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import "XZLog.h"
+#import "XZPrefs.h"
 
 // TikTok dark mode uses dark greys and navy plates such as #161823 and #121212.
 // Dark surfaces become OLED black. Brand red, cyan, and light text stay as they are.
 static BOOL isDarkPlate(CGColorRef color) {
+    if (!XZPref(XZKeyOLED)) return NO;
     if (!color || CFGetTypeID(color) != CGColorGetTypeID()) return NO;
     if (CGColorGetAlpha(color) < 0.85) return NO;
     const CGFloat *c = CGColorGetComponents(color);
@@ -35,7 +37,7 @@ static UIColor *blackLike(UIColor *color) {
 }
 
 static void paintBlack(UIView *view) {
-    if (!view) return;
+    if (!view || !XZPref(XZKeyOLED)) return;
     if (view.backgroundColor && isDarkPlate(view.backgroundColor.CGColor)) {
         view.backgroundColor = UIColor.blackColor;
     }
@@ -87,10 +89,11 @@ static void paintBlack(UIView *view) {
 %hook UIWindow
 - (void)setBackgroundColor:(UIColor *)color {
     %orig(color && isDarkPlate(color.CGColor) ? blackLike(color) : color);
-    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    if (XZPref(XZKeyOLED)) self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
 }
 - (void)makeKeyAndVisible {
     %orig;
+    if (!XZPref(XZKeyOLED)) return;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.backgroundColor = UIColor.blackColor;
 }
@@ -109,20 +112,24 @@ static void paintBlack(UIView *view) {
 
 %hook UITableView
 - (void)setBackgroundColor:(UIColor *)color {
+    if (!XZPref(XZKeyOLED)) { %orig; return; }
     %orig(color && isDarkPlate(color.CGColor) ? blackLike(color) : (color ?: UIColor.blackColor));
 }
 - (void)didMoveToWindow {
     %orig;
+    if (!XZPref(XZKeyOLED)) return;
     if (!self.backgroundColor || isDarkPlate(self.backgroundColor.CGColor)) self.backgroundColor = UIColor.blackColor;
 }
 %end
 
 %hook UICollectionView
 - (void)setBackgroundColor:(UIColor *)color {
+    if (!XZPref(XZKeyOLED)) { %orig; return; }
     %orig(color && isDarkPlate(color.CGColor) ? blackLike(color) : (color ?: UIColor.blackColor));
 }
 - (void)didMoveToWindow {
     %orig;
+    if (!XZPref(XZKeyOLED)) return;
     if (!self.backgroundColor || isDarkPlate(self.backgroundColor.CGColor)) self.backgroundColor = UIColor.blackColor;
 }
 %end

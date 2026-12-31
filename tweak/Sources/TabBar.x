@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 #import "XZGlass.h"
 #import "XZLog.h"
+#import "XZPrefs.h"
 
 static char kGlassKey;
 static BOOL sg_loggedBar;
@@ -133,6 +134,10 @@ static BOOL barIsShowing(UIView *bar, UIWindow *window) {
 }
 
 static void applyGlass(UIView *bar, UIWindow *window) {
+    if (!XZGlassOn(XZKeyGlassTabBar)) {
+        hideGlass(bar);
+        return;
+    }
     if (!barIsShowing(bar, window)) {
         hideGlass(bar);
         return;
@@ -212,7 +217,7 @@ void XZTabBarApply(UIWindow *window) {
     if (self.window) applyGlass((UIView *)self, self.window);
 }
 - (void)setBackgroundColor:(UIColor *)color {
-    %orig(UIColor.clearColor);
+    %orig(XZGlassOn(XZKeyGlassTabBar) ? UIColor.clearColor : color);
 }
 %end
 
@@ -234,7 +239,7 @@ void XZTabBarApply(UIWindow *window) {
     if (bar.window) applyGlass(bar, bar.window);
 }
 - (void)setBackgroundColor:(UIColor *)color {
-    %orig(UIColor.clearColor);
+    %orig(XZGlassOn(XZKeyGlassTabBar) ? UIColor.clearColor : color);
 }
 %end
 %end

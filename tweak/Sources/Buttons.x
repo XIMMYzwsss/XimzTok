@@ -4,6 +4,7 @@
 #import <math.h>
 #import "XZGlass.h"
 #import "XZLog.h"
+#import "XZPrefs.h"
 
 static char kButtonGlassKey;
 static CFTimeInterval sg_lastButtonScan;
@@ -29,9 +30,19 @@ static BOOL insideTabBar(UIView *view) {
     return NO;
 }
 
+static BOOL insideOwnSettings(UIView *view) {
+    for (UIView *walk = view; walk; walk = walk.superview) {
+        if ([NSStringFromClass(walk.class) hasPrefix:@"XZ"]) return YES;
+    }
+    return NO;
+}
+
 static BOOL isSearchChrome(NSString *name) {
     return classIs(name, @"TUXSearchBar")
         || classIs(name, @"AWESearchBar")
+        || classIs(name, @"AWECommonSearchBar")
+        || classIs(name, @"AWEIMDirectTranspondSearchBar")
+        || classIs(name, @"TTKCIShareMoreSearchBar")
         || classIs(name, @"TTKSearchBarCapsuleView");
 }
 
@@ -41,6 +52,8 @@ static BOOL isCircleChrome(NSString *name) {
         || classIs(name, @"TTKCustomBackButton")
         || classIs(name, @"TTKSearchEntranceButton")
         || classIs(name, @"TTKFeedDetailSearchButton")
+        || classIs(name, @"TTKAgeGateV2NavButton")
+        || classIs(name, @"TTKECAnchorPanelCloseButton")
         || [name containsString:@"NavBarIconButton"];
 }
 
@@ -52,17 +65,46 @@ static BOOL isCapsuleChrome(NSString *name) {
         || classIs(name, @"TTKStudioTUXButton")
         || classIs(name, @"TTKRelationButton")
         || classIs(name, @"TTKNaviPillButton")
+        || classIs(name, @"AWELoginButton")
+        || classIs(name, @"AWELoginActionButton")
+        || classIs(name, @"AWENewLoginButton")
         || [name containsString:@"FollowButton"]
         || [name containsString:@"RelationButton"];
 }
 
+static BOOL isExtraChrome(NSString *name) {
+    return classIs(name, @"AWEUIListCellActionButton")
+        || classIs(name, @"AWEUserActionSheetButton")
+        || classIs(name, @"AWECollectionButton")
+        || classIs(name, @"AWEEnhancedCollectionButton")
+        || classIs(name, @"AWEPublishShareButton")
+        || classIs(name, @"AWEEncourageShareButton")
+        || classIs(name, @"AWEFeedTikBotButton")
+        || classIs(name, @"TTKDetailCollectionFavoriteButton")
+        || classIs(name, @"TTKDetailsActionButton")
+        || classIs(name, @"TTKAnimatedDetailsActionButton")
+        || classIs(name, @"TTKCommentShareToStoryButton")
+        || classIs(name, @"TTKCommentSearchEntranceButton")
+        || classIs(name, @"TTKCommentInputViewEmojiButton")
+        || classIs(name, @"TTKCommentInputViewAtButton")
+        || classIs(name, @"TTKCommentInteractionReplyButton")
+        || classIs(name, @"TTKAutoCutEntranceButton")
+        || classIs(name, @"TTKCapCutEntranceButton")
+        || classIs(name, @"TTKCapcutShootButton")
+        || classIs(name, @"TTKCIShareQuickShareButton")
+        || classIs(name, @"TTKECScrollToTopButton")
+        || classIs(name, @"TTKECSEAScrollToTopButton")
+        || [name containsString:@"ActionSheetButton"]
+        || [name containsString:@"CapsuleButton"];
+}
+
 static BOOL looksLikeChromeButton(UIView *view, BOOL search) {
-    if (!view || view.hidden || view.alpha < 0.05 || insideTabBar(view)) return NO;
+    if (!view || view.hidden || view.alpha < 0.05 || insideTabBar(view) || insideOwnSettings(view)) return NO;
     CGFloat width = view.bounds.size.width;
     CGFloat height = view.bounds.size.height;
-    if (width < 28 || height < 28) return NO;
+    if (width < 26 || height < 26) return NO;
     if (search) return height <= 64 && width <= view.window.bounds.size.width;
-    if (height > 56 || width > 280) return NO;
+    if (height > 58 || width > 320) return NO;
     return YES;
 }
 
@@ -83,6 +125,11 @@ static void clearFill(UIView *view) {
             sub.layer.backgroundColor = UIColor.clearColor.CGColor;
         }
     }
+}
+
+static void hideButtonGlass(UIView *button) {
+    UIVisualEffectView *glass = objc_getAssociatedObject(button, &kButtonGlassKey);
+    if (glass) glass.hidden = YES;
 }
 
 static void applyButtonGlass(UIView *button, BOOL circle, BOOL search) {
@@ -110,16 +157,33 @@ static void applyButtonGlass(UIView *button, BOOL circle, BOOL search) {
     }
 }
 
+static void updateViewGlass(UIView *view) {
+    NSString *name = NSStringFromClass(view.class);
+    BOOL buttonsOn = XZGlassOn(XZKeyGlassButtons);
+    BOOL extraOn = XZGlassOn(XZKeyGlassExtra);
+    if (isSearchChrome(name)) {
+        if (buttonsOn) applyButtonGlass(view, NO, YES);
+        else hideButtonGlass(view);
+    } else if (isCircleChrome(name)) {
+        if (buttonsOn) applyButtonGlass(view, YES, NO);
+        else hideButtonGlass(view);
+    } else if (isCapsuleChrome(name)) {
+        if (buttonsOn) applyButtonGlass(view, NO, NO);
+        else hideButtonGlass(view);
+    } else if (isExtraChrome(name)) {
+        if (extraOn) applyButtonGlass(view, NO, NO);
+        else hideButtonGlass(view);
+    }
+}
+
 void XZButtonsApply(UIWindow *window) {
     if (!window || window.bounds.size.width < 200) return;
+    if (!XZGlassOn(XZKeyGlassButtons) && !XZGlassOn(XZKeyGlassExtra)) return;
     CFTimeInterval now = CACurrentMediaTime();
     if (now - sg_lastButtonScan < 0.2) return;
     sg_lastButtonScan = now;
     eachView(window, ^(UIView *view) {
-        NSString *name = NSStringFromClass(view.class);
-        if (isSearchChrome(name)) applyButtonGlass(view, NO, YES);
-        else if (isCircleChrome(name)) applyButtonGlass(view, YES, NO);
-        else if (isCapsuleChrome(name)) applyButtonGlass(view, NO, NO);
+        updateViewGlass(view);
     });
 }
 
@@ -134,15 +198,12 @@ void XZButtonsApply(UIWindow *window) {
 - (void)didMoveToWindow {
     %orig;
     if (!self.window) return;
-    NSString *name = NSStringFromClass(self.class);
-    if (isCircleChrome(name)) applyButtonGlass(self, YES, NO);
-    else if (isCapsuleChrome(name)) applyButtonGlass(self, NO, NO);
+    updateViewGlass(self);
 }
 - (void)layoutSubviews {
     %orig;
-    NSString *name = NSStringFromClass(self.class);
-    if (isCircleChrome(name)) applyButtonGlass(self, YES, NO);
-    else if (isCapsuleChrome(name)) applyButtonGlass(self, NO, NO);
+    if (!self.window) return;
+    updateViewGlass(self);
 }
 %end
 
@@ -154,5 +215,5 @@ void XZButtonsApply(UIWindow *window) {
         @"TUXSearchBar",
         @"TUXNavBarIconButtonItemView",
     ]);
-    XZLog(@"button glass is on");
+    XZLog(@"button glass is on (buttons=%d extra=%d)", XZGlassOn(XZKeyGlassButtons), XZGlassOn(XZKeyGlassExtra));
 }
