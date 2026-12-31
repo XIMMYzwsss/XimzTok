@@ -101,9 +101,26 @@ static void hideChrome(UIView *bar) {
     });
 }
 
+static void resetButtonShift(UIView *bar) {
+    eachView(bar, ^(UIView *view) {
+        if (isTabButton(view)) view.transform = CGAffineTransformIdentity;
+    });
+}
+
 static void hideGlass(UIView *bar) {
     UIVisualEffectView *glass = objc_getAssociatedObject(bar, &kGlassKey);
     if (glass) glass.hidden = YES;
+    resetButtonShift(bar);
+}
+
+static void centerIconsInGlass(UIView *bar, UIView *glass) {
+    CGFloat glassMid = CGRectGetMidY(glass.frame);
+    eachView(bar, ^(UIView *view) {
+        if (view == bar || !isTabButton(view) || view.hidden || view.alpha < 0.05) return;
+        CGRect frame = [view convertRect:view.bounds toView:bar];
+        CGFloat dy = glassMid - CGRectGetMidY(frame);
+        view.transform = CGAffineTransformMakeTranslation(0, dy);
+    });
 }
 
 static BOOL barIsShowing(UIView *bar, UIWindow *window) {
@@ -120,6 +137,7 @@ static void applyGlass(UIView *bar, UIWindow *window) {
         hideGlass(bar);
         return;
     }
+    resetButtonShift(bar);
     CGRect icons = iconUnion(bar, YES);
     CGRect row = iconUnion(bar, NO);
     if (CGRectIsNull(row)) row = icons;
@@ -147,14 +165,15 @@ static void applyGlass(UIView *bar, UIWindow *window) {
     CGFloat height = MAX(52, row.size.height + 10);
     CGFloat width = MIN(bar.bounds.size.width - 16, icons.size.width + 20);
     CGFloat x = CGRectGetMidX(icons) - width / 2.0;
-    // Sit the capsule on the tab row, then drop it toward the original bar.
-    CGFloat y = CGRectGetMidY(row) - height / 2.0 + 8;
+    // Drop the capsule toward the original bar, then keep the icons in its center.
+    CGFloat y = CGRectGetMidY(row) - height / 2.0 + 14;
     if (x < 8) x = 8;
     if (x + width > bar.bounds.size.width - 8) x = bar.bounds.size.width - 8 - width;
     if (y + height > bar.bounds.size.height - 2) y = bar.bounds.size.height - 2 - height;
     if (y < 0) y = 0;
     glass.frame = CGRectMake(x, y, width, height);
     XZShapeGlass(glass, height / 2.0, YES);
+    centerIconsInGlass(bar, glass);
 
     if (!sg_loggedBar) {
         sg_loggedBar = YES;
