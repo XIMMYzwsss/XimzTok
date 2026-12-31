@@ -8,15 +8,21 @@
 static const void *kXZTabBarGlassKey = &kXZTabBarGlassKey;
 static const void *kXZTabBarSizeKey = &kXZTabBarSizeKey;
 
+static BOOL xzIsTabButton(UIView *view) {
+    NSString *name = NSStringFromClass(view.class);
+    return [name containsString:@"TabBarButton"]
+        || [name containsString:@"TabBarPlus"]
+        || [name isEqualToString:@"AWETabBarPlusButton"];
+}
+
 static BOOL xzIsTabBarChrome(UIView *view, UIView *bar) {
-    if (!view || view == bar) return NO;
+    if (!view || view == bar || xzIsTabButton(view)) return NO;
     NSString *name = NSStringFromClass(view.class);
     if ([name containsString:@"TabBarBackground"]
         || [name containsString:@"TabBarBlur"]
         || [name containsString:@"TabBarGradient"]) {
         return YES;
     }
-    // Thin top hairline separator.
     if (view.bounds.size.height > 0 && view.bounds.size.height <= 1.5
         && view.bounds.size.width >= bar.bounds.size.width * 0.5) {
         return YES;
@@ -28,18 +34,21 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     if (!bar || !bar.window || bar.hidden || bar.alpha < 0.05) return;
 
     UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
-    if (!XZGlassEnabled(XZKeyGlassTabBar)) {
+    if (!XZPref(XZKeyGlass)) {
         if (glass) glass.hidden = YES;
+        for (UIView *sub in bar.subviews) {
+            if (xzIsTabButton(sub)) sub.transform = CGAffineTransformIdentity;
+        }
         return;
     }
 
     CGSize size = bar.bounds.size;
     if (size.width < 180 || size.height < 40) return;
 
-    // Clear only the bar's own solid background and hairline/blur chrome.
-    // Never shift icons with transforms or hide buttons/badges.
+    bar.clipsToBounds = NO;
     bar.backgroundColor = UIColor.clearColor;
     bar.opaque = NO;
+
     for (UIView *sub in bar.subviews) {
         if (sub == glass) continue;
         if (xzIsTabBarChrome(sub, bar)) {
@@ -53,7 +62,7 @@ static void xzUpdateTabBarGlass(UIView *bar) {
         glass.userInteractionEnabled = NO;
         glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         glass.layer.borderWidth = 0.5;
-        glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+        glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
         objc_setAssociatedObject(bar, kXZTabBarGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
@@ -63,14 +72,19 @@ static void xzUpdateTabBarGlass(UIView *bar) {
         [bar sendSubviewToBack:glass];
     }
 
+    // Lower the capsule and tab buttons smoothly toward the home indicator without clipping.
     CGFloat bottomInset = bar.safeAreaInsets.bottom;
     CGFloat contentHeight = MAX(48.0, size.height - bottomInset);
-    CGFloat capsuleHeight = MIN(56.0, MAX(48.0, contentHeight - 2.0));
+    CGFloat capsuleHeight = 52.0;
     CGFloat horizontalMargin = 14.0;
     CGFloat width = MAX(100.0, size.width - horizontalMargin * 2.0);
-    CGFloat y = MAX(0.0, (contentHeight - capsuleHeight) * 0.5);
+    CGFloat baseY = (contentHeight - capsuleHeight) * 0.5;
+    CGFloat bottomBreathing = bottomInset >= 20.0 ? 12.0 : 4.0;
+    CGFloat maxY = MAX(0.0, size.height - bottomBreathing - capsuleHeight);
+    CGFloat targetY = MIN(maxY, MAX(baseY, baseY + (bottomInset >= 20.0 ? 12.0 : 2.0)));
+    CGFloat drop = targetY - baseY;
 
-    CGRect target = CGRectMake(horizontalMargin, y, width, capsuleHeight);
+    CGRect target = CGRectMake(horizontalMargin, targetY, width, capsuleHeight);
     NSValue *prev = objc_getAssociatedObject(bar, kXZTabBarSizeKey);
     if (!prev || !CGRectEqualToRect(prev.CGRectValue, target)) {
         glass.frame = target;
@@ -78,6 +92,12 @@ static void xzUpdateTabBarGlass(UIView *bar) {
         objc_setAssociatedObject(bar, kXZTabBarSizeKey, [NSValue valueWithCGRect:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     glass.hidden = NO;
+
+    // Shift only direct tab-button subviews to match the lowered capsule cleanly.
+    for (UIView *sub in bar.subviews) {
+        if (sub == glass || !xzIsTabButton(sub)) continue;
+        sub.transform = drop > 0.5 ? CGAffineTransformMakeTranslation(0, drop) : CGAffineTransformIdentity;
+    }
 }
 
 %hook UITabBar
@@ -86,7 +106,7 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     xzUpdateTabBarGlass(self);
 }
 - (void)setBackgroundColor:(UIColor *)color {
-    %orig(XZGlassEnabled(XZKeyGlassTabBar) ? UIColor.clearColor : color);
+    %orig(XZPref(XZKeyGlass) ? UIColor.clearColor : color);
 }
 %end
 
@@ -97,7 +117,7 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     xzUpdateTabBarGlass((UIView *)self);
 }
 - (void)setBackgroundColor:(UIColor *)color {
-    %orig(XZGlassEnabled(XZKeyGlassTabBar) ? UIColor.clearColor : color);
+    %orig(XZPref(XZKeyGlass) ? UIColor.clearColor : color);
 }
 %end
 %end

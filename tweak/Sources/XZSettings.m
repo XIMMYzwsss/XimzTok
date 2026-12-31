@@ -1,5 +1,6 @@
 #import "XZSettings.h"
 #import "XZPrefs.h"
+#import <stdlib.h>
 
 static UIViewController *xzTopController(void) {
     UIWindow *key = nil;
@@ -50,20 +51,11 @@ void XZPresentSettings(void) {
                                                       target:self
                                                       action:@selector(close)];
     _sections = @[
-        @{@"title": @"Liquid Glass",
-          @"footer": @"Some changes apply fully after restarting TikTok.",
+        @{@"title": @"Features",
+          @"footer": @"All changes take full effect after restarting TikTok.",
           @"rows": @[
-              @{@"t": @"Liquid glass", @"d": @"Master switch for glass effects", @"k": XZKeyGlass},
-              @{@"t": @"Tab bar", @"d": @"Glass capsule behind the bottom bar", @"k": XZKeyGlassTabBar},
-              @{@"t": @"Navigation & search", @"d": @"Nav icons, back/close buttons and search bars", @"k": XZKeyGlassButtons},
-          ]},
-        @{@"title": @"Ads",
-          @"footer": @"Blocks splash, feed, profile, comment and mid-roll ads.",
-          @"rows": @[
-              @{@"t": @"Block ads", @"d": @"Hide ads across TikTok", @"k": XZKeyHideAds},
-          ]},
-        @{@"title": @"Appearance",
-          @"rows": @[
+              @{@"t": @"Liquid glass", @"d": @"Tab bar, navigation, search and action buttons", @"k": XZKeyGlass},
+              @{@"t": @"Block ads", @"d": @"Hide splash, feed, comment and profile ads", @"k": XZKeyHideAds},
               @{@"t": @"OLED black", @"d": @"Turn dark grey and navy surfaces pure black", @"k": XZKeyOLED},
           ]},
     ];
@@ -71,6 +63,24 @@ void XZPresentSettings(void) {
 
 - (void)close {
     [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)promptRestart {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Restart required"
+                                                                   message:@"Restart TikTok to apply this change?"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Later"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Restart now"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+        [NSUserDefaults.standardUserDefaults synchronize];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            exit(0);
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -128,12 +138,14 @@ void XZPresentSettings(void) {
     if ((NSUInteger)indexPath.section == _sections.count && indexPath.row == 1) {
         XZResetPrefs();
         [tableView reloadData];
+        [self promptRestart];
     }
 }
 
 - (void)toggled:(UISwitch *)toggle {
     if (!toggle.accessibilityIdentifier) return;
     XZSetPref(toggle.accessibilityIdentifier, toggle.on);
+    [self promptRestart];
 }
 
 @end
