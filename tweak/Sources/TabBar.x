@@ -9,25 +9,98 @@ static const void *kXZTabBarGlassKey = &kXZTabBarGlassKey;
 static const void *kXZTabBarSizeKey = &kXZTabBarSizeKey;
 
 static BOOL xzIsTabButton(UIView *view) {
+    if (!view) return NO;
     NSString *name = NSStringFromClass(view.class);
     return [name containsString:@"TabBarButton"]
         || [name containsString:@"TabBarPlus"]
         || [name isEqualToString:@"AWETabBarPlusButton"];
 }
 
-static BOOL xzIsTabBarChrome(UIView *view, UIView *bar) {
-    if (!view || view == bar || xzIsTabButton(view)) return NO;
-    NSString *name = NSStringFromClass(view.class);
-    if ([name containsString:@"TabBarBackground"]
+static BOOL xzIsGlassOrChromeClass(NSString *name) {
+    return [name containsString:@"TabBarBackground"]
         || [name containsString:@"TabBarBlur"]
-        || [name containsString:@"TabBarGradient"]) {
-        return YES;
+        || [name containsString:@"TabBarGradient"]
+        || [name containsString:@"LiquidGlass"]
+        || [name containsString:@"_UIBarBackground"]
+        || [name containsString:@"_UITabBarPlatter"];
+}
+
+static void xzHideChromeRecursive(UIView *node, UIView *bar, UIView *glass) {
+    if (!node || node == glass) return;
+    for (UIView *sub in node.subviews) {
+        if (sub == glass) continue;
+        if (xzIsTabButton(sub)) continue;
+
+        NSString *name = NSStringFromClass(sub.class);
+        if ([name hasPrefix:@"XZ"]) continue;
+
+        BOOL isBlurOrGlass = [sub isKindOfClass:UIVisualEffectView.class]
+            || xzIsGlassOrChromeClass(name);
+        BOOL isHairline = sub.bounds.size.height > 0 && sub.bounds.size.height <= 1.5
+            && sub.bounds.size.width >= bar.bounds.size.width * 0.5;
+
+        if (isBlurOrGlass || isHairline) {
+            if ([sub isKindOfClass:UIVisualEffectView.class]) {
+                ((UIVisualEffectView *)sub).effect = nil;
+            }
+            sub.hidden = YES;
+            sub.alpha = 0;
+            continue;
+        }
+
+        // Clear opaque plate backgrounds on wide wrapper views without hiding their buttons.
+        if (sub.bounds.size.width >= bar.bounds.size.width * 0.65
+            && sub.bounds.size.height >= 28.0
+            && ![sub isKindOfClass:UIControl.class]
+            && ![sub isKindOfClass:UILabel.class]
+            && ![sub isKindOfClass:UIImageView.class]) {
+            sub.backgroundColor = UIColor.clearColor;
+            sub.opaque = NO;
+            sub.layer.backgroundColor = UIColor.clearColor.CGColor;
+        }
+
+        xzHideChromeRecursive(sub, bar, glass);
     }
-    if (view.bounds.size.height > 0 && view.bounds.size.height <= 1.5
-        && view.bounds.size.width >= bar.bounds.size.width * 0.5) {
-        return YES;
+}
+
+static void xzHideSiblingGlass(UIView *bar, UIView *glass) {
+    UIView *parent = bar.superview;
+    if (!parent) return;
+    CGRect barFrame = bar.frame;
+    for (UIView *sibling in parent.subviews) {
+        if (sibling == bar || sibling == glass) continue;
+        NSString *name = NSStringFromClass(sibling.class);
+        if ([name hasPrefix:@"XZ"]) continue;
+        BOOL glassLike = [sibling isKindOfClass:UIVisualEffectView.class]
+            || xzIsGlassOrChromeClass(name);
+        if (!glassLike) continue;
+        if (sibling.frame.size.width < barFrame.size.width * 0.6) continue;
+        if (!CGRectIntersectsRect(CGRectInset(barFrame, -10.0, -24.0), sibling.frame)) continue;
+        if ([sibling isKindOfClass:UIVisualEffectView.class]) {
+            ((UIVisualEffectView *)sibling).effect = nil;
+        }
+        sibling.hidden = YES;
+        sibling.alpha = 0;
     }
-    return NO;
+}
+
+// Recursively find tab bar buttons (they may sit inside nested stack/container views)
+// and shift each button exactly once — never recursing into the button itself.
+static void xzShiftTabButtons(UIView *node, UIView *glass, CGFloat drop) {
+    if (!node || node == glass) return;
+    CGAffineTransform target = drop > 0.5
+        ? CGAffineTransformMakeTranslation(0, drop)
+        : CGAffineTransformIdentity;
+    for (UIView *sub in node.subviews) {
+        if (sub == glass) continue;
+        if (xzIsTabButton(sub)) {
+            if (!CGAffineTransformEqualToTransform(sub.transform, target)) {
+                sub.transform = target;
+            }
+            continue;
+        }
+        xzShiftTabButtons(sub, glass, drop);
+    }
 }
 
 static void xzUpdateTabBarGlass(UIView *bar) {
@@ -36,9 +109,7 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
     if (!XZPref(XZKeyGlass)) {
         if (glass) glass.hidden = YES;
-        for (UIView *sub in bar.subviews) {
-            if (xzIsTabButton(sub)) sub.transform = CGAffineTransformIdentity;
-        }
+        xzShiftTabButtons(bar, glass, 0.0);
         return;
     }
 
@@ -48,14 +119,7 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     bar.clipsToBounds = NO;
     bar.backgroundColor = UIColor.clearColor;
     bar.opaque = NO;
-
-    for (UIView *sub in bar.subviews) {
-        if (sub == glass) continue;
-        if (xzIsTabBarChrome(sub, bar)) {
-            sub.hidden = YES;
-            sub.alpha = 0;
-        }
-    }
+    bar.layer.backgroundColor = UIColor.clearColor.CGColor;
 
     if (!glass) {
         glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
@@ -65,6 +129,9 @@ static void xzUpdateTabBarGlass(UIView *bar) {
         glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
         objc_setAssociatedObject(bar, kXZTabBarGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+
+    xzHideChromeRecursive(bar, bar, glass);
+    xzHideSiblingGlass(bar, glass);
 
     if (glass.superview != bar) {
         [bar insertSubview:glass atIndex:0];
@@ -93,11 +160,7 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     }
     glass.hidden = NO;
 
-    // Shift only direct tab-button subviews to match the lowered capsule cleanly.
-    for (UIView *sub in bar.subviews) {
-        if (sub == glass || !xzIsTabButton(sub)) continue;
-        sub.transform = drop > 0.5 ? CGAffineTransformMakeTranslation(0, drop) : CGAffineTransformIdentity;
-    }
+    xzShiftTabButtons(bar, glass, drop);
 }
 
 %hook UITabBar
