@@ -1253,13 +1253,13 @@ static void xzForceBarOrCardGlass(UIView *view) {
     %orig;
     if (!XZPref(XZKeyGlass)) return;
     @try {
-        id starts = [self valueForKey:@"_startPositionViews"];
+        id starts = [(id)self valueForKey:@"_startPositionViews"];
         if ([starts isKindOfClass:NSArray.class]) {
             for (id item in (NSArray *)starts) {
                 if ([item isKindOfClass:UIView.class]) xzForceIconGlassPod((UIView *)item);
             }
         }
-        id ends = [self valueForKey:@"_endPositionViews"];
+        id ends = [(id)self valueForKey:@"_endPositionViews"];
         if ([ends isKindOfClass:NSArray.class]) {
             for (id item in (NSArray *)ends) {
                 if ([item isKindOfClass:UIView.class]) xzForceIconGlassPod((UIView *)item);
@@ -1688,7 +1688,7 @@ static void xzGlassLiveHUDSubtree(UIView *node, NSInteger depth) {
     %orig;
     if (XZPref(XZKeyGlass)) {
         @try {
-            id gl = [self valueForKey:@"_gradientLayer"];
+            id gl = [(id)self valueForKey:@"_gradientLayer"];
             if ([gl isKindOfClass:CALayer.class]) ((CALayer *)gl).hidden = YES;
         } @catch (__unused NSException *ex) {}
         UIView *boostGrad = xzSafeIvarView(self, @"_boostBgGradientView");
