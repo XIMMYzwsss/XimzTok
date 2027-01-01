@@ -271,40 +271,103 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %end
 %end
 
-// Search bars
+static UIView *xzSafeIvarView(id owner, NSString *key) {
+    if (!owner || !key) return nil;
+    @try {
+        id val = [owner valueForKey:key];
+        if ([val isKindOfClass:UIView.class]) return (UIView *)val;
+    } @catch (__unused NSException *ex) {
+    }
+    return nil;
+}
+
+// Find the actual visible rounded pill inside a comment input bar container.
+static void xzGlassInputPills(UIView *root, NSInteger depth) {
+    if (!root || depth > 2 || !XZPref(XZKeyGlass)) return;
+    CGSize rs = root.bounds.size;
+    if (rs.width >= 100.0 && rs.height >= 28.0 && rs.height <= 56.0 && xzIsVisibleColor(root.backgroundColor)) {
+        xzApplyChromeGlass(root, NO, YES);
+        return;
+    }
+    for (UIView *sub in root.subviews) {
+        if (sub.hidden || sub.alpha < 0.05) continue;
+        if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIImageView.class] || [sub isKindOfClass:UIVisualEffectView.class]) {
+            continue;
+        }
+        CGSize s = sub.bounds.size;
+        if (s.width >= 100.0 && s.height >= 28.0 && s.height <= 56.0) {
+            UIColor *bg = xzCaptureOriginalColor(sub, objc_getAssociatedObject(sub, kXZChromeGlassKey));
+            if (xzIsVisibleColor(bg)) {
+                xzApplyChromeGlass(sub, NO, YES);
+                continue;
+            }
+        }
+        xzGlassInputPills(sub, depth + 1);
+    }
+}
+
+// Search bars — target the REAL inner pill ivars found in MusicallyCore 48.3.0!
 %group XZTuxSearch
 %hook TUXSearchBar
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+- (void)layoutSubviews {
+    %orig;
+    UIView *pill = xzSafeIvarView(self, @"_searchFieldBackgroundView");
+    if (pill) xzApplyChromeGlass(pill, NO, YES);
+    else xzApplyChromeGlass((UIView *)self, NO, YES);
+}
 %end
 %end
 
 %group XZAweSearch
 %hook AWESearchBar
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+- (void)layoutSubviews {
+    %orig;
+    UIView *field = xzSafeIvarView(self, @"_ownSearchField");
+    if (field) xzApplyChromeGlass(field, NO, YES);
+    else xzApplyChromeGlass((UIView *)self, NO, YES);
+}
 %end
 %end
 
 %group XZCommonSearch
 %hook AWECommonSearchBar
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+- (void)layoutSubviews {
+    %orig;
+    UIView *content = xzSafeIvarView(self, @"_contentView");
+    if (content) xzApplyChromeGlass(content, NO, YES);
+    else xzApplyChromeGlass((UIView *)self, NO, YES);
+}
 %end
 %end
 
 %group XZIMSearch
 %hook AWEIMDirectTranspondSearchBar
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+- (void)layoutSubviews {
+    %orig;
+    UIView *content = xzSafeIvarView(self, @"_contentView") ?: xzSafeIvarView(self, @"_searchFieldBackgroundView");
+    if (content) xzApplyChromeGlass(content, NO, YES);
+    else xzGlassInputPills((UIView *)self, 0);
+}
 %end
 %end
 
 %group XZShareSearch
 %hook TTKCIShareMoreSearchBar
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+- (void)layoutSubviews {
+    %orig;
+    UIView *content = xzSafeIvarView(self, @"_contentView") ?: xzSafeIvarView(self, @"_searchFieldBackgroundView");
+    if (content) xzApplyChromeGlass(content, NO, YES);
+    else xzGlassInputPills((UIView *)self, 0);
+}
 %end
 %end
 
 %group XZSearchCapsule
 %hook TTKSearchBarCapsuleView
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+- (void)layoutSubviews {
+    %orig;
+    xzApplyChromeGlass((UIView *)self, NO, YES);
+}
 %end
 %end
 
@@ -431,7 +494,7 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 
 %group XZCommentInputBar
 %hook _TtC17TikTokCommentImpl19TTKCommentInputView
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+- (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
 %end
 %end
 
@@ -443,19 +506,24 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 
 %group XZGBLCommentInput
 %hook GBLCommentInputBarView
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+- (void)layoutSubviews {
+    %orig;
+    UIView *bg = xzSafeIvarView(self, @"_inputBackgroundView");
+    if (bg) xzApplyChromeGlass(bg, NO, YES);
+    else xzGlassInputPills((UIView *)self, 0);
+}
 %end
 %end
 
 %group XZGBLStarCommentInput
 %hook GBLStarCommentInputView
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+- (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
 %end
 %end
 
 %group XZBulletinCommentInput
 %hook _TtC16TikTokNoticeImpl29BulletinBoardCommentInputView
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+- (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
 %end
 %end
 

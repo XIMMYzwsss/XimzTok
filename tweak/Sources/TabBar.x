@@ -10,7 +10,6 @@
 static const void *kXZTabBarGlassKey = &kXZTabBarGlassKey;
 static const void *kXZTabBarSizeKey = &kXZTabBarSizeKey;
 static const void *kXZTabBarTargetMidYKey = &kXZTabBarTargetMidYKey;
-static const void *kXZBtnTargetTyKey = &kXZBtnTargetTyKey;
 static BOOL gLoggedRealBar;
 static BOOL gUpdatingTabBar;
 
@@ -147,49 +146,42 @@ static NSArray<UIView *> *xzRealTabButtons(UIView *bar, UIView *glass) {
     return result;
 }
 
-static void xzCenterSingleButton(UIView *btn, UIView *bar, CGFloat glassMidY) {
-    if (!btn || !bar || btn.hidden || btn.alpha < 0.05) return;
-    if (btn.bounds.size.height < 16.0 || btn.bounds.size.width < 16.0) return;
-
-    CGFloat currentTy = btn.transform.ty;
-    CGRect frame = [btn convertRect:btn.bounds toView:bar];
-    CGFloat unshiftedMidY = CGRectGetMidY(frame) - currentTy;
-    CGFloat targetTy = glassMidY - unshiftedMidY;
-    if (targetTy < -24.0) targetTy = -24.0;
-    if (targetTy > 24.0) targetTy = 24.0;
-    if (fabs(targetTy) <= 0.5) targetTy = 0.0;
-
-    // Persist the exact vertical shift on the button so setTransform: can preserve it
-    // whenever TikTok resets transform to Identity or runs a tap/tab-switch animation.
-    objc_setAssociatedObject(btn, kXZBtnTargetTyKey, @(targetTy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    if (fabs(targetTy - currentTy) > 0.5) {
-        CGAffineTransform t = btn.transform;
-        t.ty = targetTy;
-        btn.transform = t;
+static UIView *xzOwningRealBar(UIView *btn) {
+    for (UIView *walk = btn.superview; walk; walk = walk.superview) {
+        if (xzIsRealTabBar(walk)) return walk;
     }
+    return nil;
 }
 
-static CGAffineTransform xzApplyLockedTy(UIView *btn, CGAffineTransform incoming) {
-    if (!XZPref(XZKeyGlass) || !btn) return incoming;
-    NSNumber *locked = objc_getAssociatedObject(btn, kXZBtnTargetTyKey);
-    if (!locked) return incoming;
-    incoming.ty = locked.doubleValue;
-    return incoming;
+// Compute the exact center.y inside btn.superview that places btn dead-center
+// vertically at glassMidY inside TTKTabBar — without touching btn.transform!
+static CGFloat xzTargetCenterYInSuperview(UIView *btn, UIView *bar, CGFloat glassMidY) {
+    CGPoint targetInSuper = [bar convertPoint:CGPointMake(0, glassMidY) toView:btn.superview];
+    return targetInSuper.y;
+}
+
+static void xzCenterSingleButton(UIView *btn, UIView *bar, CGFloat glassMidY) {
+    if (!btn || !bar || !btn.superview || btn.hidden || btn.alpha < 0.05) return;
+    if (btn.bounds.size.height < 16.0 || btn.bounds.size.width < 16.0) return;
+
+    CGFloat targetY = xzTargetCenterYInSuperview(btn, bar, glassMidY);
+    CGPoint c = btn.center;
+    if (fabs(c.y - targetY) > 0.5) {
+        btn.center = CGPointMake(c.x, targetY);
+    }
 }
 
 static void xzCenterButtonFromSelf(UIView *btn) {
     if (gUpdatingTabBar || !XZPref(XZKeyGlass) || !btn || !btn.window) return;
-    for (UIView *walk = btn.superview; walk; walk = walk.superview) {
-        if (xzIsRealTabBar(walk)) {
-            NSNumber *mid = objc_getAssociatedObject(walk, kXZTabBarTargetMidYKey);
-            if (mid) {
-                gUpdatingTabBar = YES;
-                xzCenterSingleButton(btn, walk, mid.doubleValue);
-                gUpdatingTabBar = NO;
-            }
-            break;
-        }
+    UIView *bar = xzOwningRealBar(btn);
+    if (!bar) return;
+    NSNumber *mid = objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey);
+    if (!mid) return;
+    gUpdatingTabBar = YES;
+    @try {
+        xzCenterSingleButton(btn, bar, mid.doubleValue);
+    } @finally {
+        gUpdatingTabBar = NO;
     }
 }
 
@@ -198,87 +190,82 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     if (xzIsFakeTabBar(bar)) return;
     gUpdatingTabBar = YES;
     @try {
+        UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
+        NSArray<UIView *> *buttons = xzRealTabButtons(bar, glass);
 
-    UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
-    NSArray<UIView *> *buttons = xzRealTabButtons(bar, glass);
+        if (!XZPref(XZKeyGlass)) {
+            if (glass) glass.hidden = YES;
+            return;
+        }
 
-    if (!XZPref(XZKeyGlass)) {
-        if (glass) glass.hidden = YES;
+        CGSize size = bar.bounds.size;
+        if (size.width < 180 || size.height < 40) return;
+
+        bar.clipsToBounds = NO;
+        bar.backgroundColor = UIColor.clearColor;
+        bar.opaque = NO;
+        bar.layer.backgroundColor = UIColor.clearColor.CGColor;
+
+        if (!glass) {
+            glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
+            glass.userInteractionEnabled = NO;
+            glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+            glass.layer.borderWidth = 0.5;
+            glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+            objc_setAssociatedObject(bar, kXZTabBarGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+
+        xzHideChromeRecursive(bar, bar, glass);
+        xzHideSiblingGlass(bar, glass);
+
+        if (glass.superview != bar) {
+            [bar insertSubview:glass atIndex:0];
+        } else if (bar.subviews.firstObject != glass) {
+            [bar sendSubviewToBack:glass];
+        }
+
+        // Exact lowered liquid glass capsule position.
+        CGFloat bottomInset = bar.safeAreaInsets.bottom;
+        CGFloat contentHeight = MAX(48.0, size.height - bottomInset);
+        CGFloat capsuleHeight = 52.0;
+        CGFloat horizontalMargin = 14.0;
+        CGFloat width = MAX(100.0, size.width - horizontalMargin * 2.0);
+        CGFloat baseY = (contentHeight - capsuleHeight) * 0.5;
+        CGFloat bottomBreathing = bottomInset >= 20.0 ? 12.0 : 4.0;
+        CGFloat maxY = MAX(0.0, size.height - bottomBreathing - capsuleHeight);
+        CGFloat targetY = MIN(maxY, MAX(baseY, baseY + (bottomInset >= 20.0 ? 12.0 : 2.0)));
+
+        CGRect target = CGRectMake(horizontalMargin, targetY, width, capsuleHeight);
+        NSValue *prev = objc_getAssociatedObject(bar, kXZTabBarSizeKey);
+        if (!prev || !CGRectEqualToRect(prev.CGRectValue, target)) {
+            glass.frame = target;
+            XZShapeGlass(glass, capsuleHeight * 0.5, YES);
+            objc_setAssociatedObject(bar, kXZTabBarSizeKey, [NSValue valueWithCGRect:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        glass.hidden = NO;
+
+        CGFloat glassMidY = CGRectGetMidY(target);
+        objc_setAssociatedObject(bar, kXZTabBarTargetMidYKey, @(glassMidY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        NSUInteger laidOut = 0;
         for (UIView *btn in buttons) {
-            btn.transform = CGAffineTransformIdentity;
+            if (btn.bounds.size.height >= 16.0 && btn.bounds.size.width >= 16.0) {
+                laidOut++;
+                xzCenterSingleButton(btn, bar, glassMidY);
+            }
         }
-        return;
-    }
 
-    CGSize size = bar.bounds.size;
-    if (size.width < 180 || size.height < 40) return;
-
-    bar.clipsToBounds = NO;
-    bar.backgroundColor = UIColor.clearColor;
-    bar.opaque = NO;
-    bar.layer.backgroundColor = UIColor.clearColor.CGColor;
-
-    if (!glass) {
-        glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
-        glass.userInteractionEnabled = NO;
-        glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        glass.layer.borderWidth = 0.5;
-        glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
-        objc_setAssociatedObject(bar, kXZTabBarGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
-    xzHideChromeRecursive(bar, bar, glass);
-    xzHideSiblingGlass(bar, glass);
-
-    if (glass.superview != bar) {
-        [bar insertSubview:glass atIndex:0];
-    } else if (bar.subviews.firstObject != glass) {
-        [bar sendSubviewToBack:glass];
-    }
-
-    // Keep the exact lowered liquid glass capsule position.
-    CGFloat bottomInset = bar.safeAreaInsets.bottom;
-    CGFloat contentHeight = MAX(48.0, size.height - bottomInset);
-    CGFloat capsuleHeight = 52.0;
-    CGFloat horizontalMargin = 14.0;
-    CGFloat width = MAX(100.0, size.width - horizontalMargin * 2.0);
-    CGFloat baseY = (contentHeight - capsuleHeight) * 0.5;
-    CGFloat bottomBreathing = bottomInset >= 20.0 ? 12.0 : 4.0;
-    CGFloat maxY = MAX(0.0, size.height - bottomBreathing - capsuleHeight);
-    CGFloat targetY = MIN(maxY, MAX(baseY, baseY + (bottomInset >= 20.0 ? 12.0 : 2.0)));
-
-    CGRect target = CGRectMake(horizontalMargin, targetY, width, capsuleHeight);
-    NSValue *prev = objc_getAssociatedObject(bar, kXZTabBarSizeKey);
-    if (!prev || !CGRectEqualToRect(prev.CGRectValue, target)) {
-        glass.frame = target;
-        XZShapeGlass(glass, capsuleHeight * 0.5, YES);
-        objc_setAssociatedObject(bar, kXZTabBarSizeKey, [NSValue valueWithCGRect:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    glass.hidden = NO;
-
-    CGFloat glassMidY = CGRectGetMidY(target);
-    objc_setAssociatedObject(bar, kXZTabBarTargetMidYKey, @(glassMidY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    NSUInteger laidOut = 0;
-    for (UIView *btn in buttons) {
-        if (btn.bounds.size.height >= 16.0 && btn.bounds.size.width >= 16.0) {
-            laidOut++;
-            xzCenterSingleButton(btn, bar, glassMidY);
+        if (!gLoggedRealBar && laidOut >= 4) {
+            gLoggedRealBar = YES;
+            XZLog(@"realBar=%@ size=%.0fx%.0f safeB=%.0f laidOut=%lu glassMid=%.1f",
+                  NSStringFromClass(bar.class), size.width, size.height, bottomInset,
+                  (unsigned long)laidOut, glassMidY);
+            for (UIView *btn in buttons) {
+                CGRect f = [btn convertRect:btn.bounds toView:bar];
+                XZLog(@"  btn %@ (%.0f,%.0f %.0fx%.0f mid=%.1f)",
+                      NSStringFromClass(btn.class), f.origin.x, f.origin.y, f.size.width, f.size.height, CGRectGetMidY(f));
+            }
         }
-    }
-
-    // Wait to log until buttons actually have non-zero laid-out frames.
-    if (!gLoggedRealBar && laidOut >= 4) {
-        gLoggedRealBar = YES;
-        XZLog(@"realBar=%@ size=%.0fx%.0f safeB=%.0f laidOut=%lu glassMid=%.1f",
-              NSStringFromClass(bar.class), size.width, size.height, bottomInset,
-              (unsigned long)laidOut, glassMidY);
-        for (UIView *btn in buttons) {
-            CGRect f = [btn convertRect:btn.bounds toView:bar];
-            XZLog(@"  btn %@ (%.0f,%.0f %.0fx%.0f mid=%.1f ty=%.1f)",
-                  NSStringFromClass(btn.class), f.origin.x, f.origin.y, f.size.width, f.size.height, CGRectGetMidY(f), btn.transform.ty);
-        }
-    }
     } @finally {
         gUpdatingTabBar = NO;
     }
@@ -313,13 +300,26 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     %orig;
     xzCenterButtonFromSelf((UIView *)self);
 }
-- (void)setTransform:(CGAffineTransform)transform {
-    if (gUpdatingTabBar) { %orig; return; }
-    %orig(xzApplyLockedTy((UIView *)self, transform));
+- (void)setCenter:(CGPoint)center {
+    if (!gUpdatingTabBar && XZPref(XZKeyGlass)) {
+        UIView *bar = xzOwningRealBar((UIView *)self);
+        NSNumber *mid = bar ? objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey) : nil;
+        if (mid && self.bounds.size.height >= 16.0 && self.superview) {
+            center.y = xzTargetCenterYInSuperview((UIView *)self, bar, mid.doubleValue);
+        }
+    }
+    %orig(center);
 }
 - (void)setFrame:(CGRect)frame {
-    %orig;
-    xzCenterButtonFromSelf((UIView *)self);
+    if (!gUpdatingTabBar && XZPref(XZKeyGlass) && frame.size.height >= 16.0) {
+        UIView *bar = xzOwningRealBar((UIView *)self);
+        NSNumber *mid = bar ? objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey) : nil;
+        if (mid && self.superview) {
+            CGFloat targetMidY = xzTargetCenterYInSuperview((UIView *)self, bar, mid.doubleValue);
+            frame.origin.y = targetMidY - frame.size.height * 0.5;
+        }
+    }
+    %orig(frame);
 }
 %end
 %end
@@ -330,13 +330,26 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     %orig;
     xzCenterButtonFromSelf((UIView *)self);
 }
-- (void)setTransform:(CGAffineTransform)transform {
-    if (gUpdatingTabBar) { %orig; return; }
-    %orig(xzApplyLockedTy((UIView *)self, transform));
+- (void)setCenter:(CGPoint)center {
+    if (!gUpdatingTabBar && XZPref(XZKeyGlass)) {
+        UIView *bar = xzOwningRealBar((UIView *)self);
+        NSNumber *mid = bar ? objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey) : nil;
+        if (mid && self.bounds.size.height >= 16.0 && self.superview) {
+            center.y = xzTargetCenterYInSuperview((UIView *)self, bar, mid.doubleValue);
+        }
+    }
+    %orig(center);
 }
 - (void)setFrame:(CGRect)frame {
-    %orig;
-    xzCenterButtonFromSelf((UIView *)self);
+    if (!gUpdatingTabBar && XZPref(XZKeyGlass) && frame.size.height >= 16.0) {
+        UIView *bar = xzOwningRealBar((UIView *)self);
+        NSNumber *mid = bar ? objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey) : nil;
+        if (mid && self.superview) {
+            CGFloat targetMidY = xzTargetCenterYInSuperview((UIView *)self, bar, mid.doubleValue);
+            frame.origin.y = targetMidY - frame.size.height * 0.5;
+        }
+    }
+    %orig(frame);
 }
 %end
 %end
