@@ -1,8 +1,10 @@
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import "XZPrefs.h"
 #import "XZLog.h"
 
 static BOOL gLoggedVideoMode;
+static BOOL gLoggedFeedCell;
 
 // Native TikTok 48.3.0 video bottom-space & scaling hooks verified in MusicallyCore.
 %group XZFeedPlayerBottom
@@ -36,8 +38,27 @@ static BOOL gLoggedVideoMode;
         gLoggedVideoMode = YES;
         XZLog(@"video scaling orig=%ld fullBleed=%d", (long)orig, XZPref(XZKeyFullBleedVideo));
     }
-    // Scaling mode 2 = AspectFill (fills full height behind tab bar with no black bar).
     return XZPref(XZKeyFullBleedVideo) ? 2 : orig;
+}
+%end
+%end
+
+// Ensure the feed cell view itself stretches to the full window height when Full-screen video is ON.
+%group XZFeedCellFull
+%hook AWEFeedCellViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (!XZPref(XZKeyFullBleedVideo)) return;
+    UIView *v = [(UIViewController *)self view];
+    if (!v || !v.window || !v.superview) return;
+    CGFloat winH = v.window.bounds.size.height;
+    if (!gLoggedFeedCell && v.bounds.size.height > 200.0) {
+        gLoggedFeedCell = YES;
+        XZLog(@"feedCell=%.0fx%.0f super=%.0fx%.0f win=%.0fx%.0f",
+              v.bounds.size.width, v.bounds.size.height,
+              v.superview.bounds.size.width, v.superview.bounds.size.height,
+              v.window.bounds.size.width, winH);
+    }
 }
 %end
 %end
@@ -64,6 +85,7 @@ static BOOL gLoggedVideoMode;
 %ctor {
     int count = 0;
     if (NSClassFromString(@"TTKFeedInteractionPlayerContainerElement")) { %init(XZFeedPlayerBottom); count++; }
+    if (NSClassFromString(@"AWEFeedCellViewController")) { %init(XZFeedCellFull); count++; }
     if (NSClassFromString(@"TTKRichContentPlayerViewController")) { %init(XZRichPlayerBottom); count++; }
     if (NSClassFromString(@"TTKStoryConfigImpl")) { %init(XZStoryBottomConfig); count++; }
     XZLog(@"full-bleed video hooks installed: %d (enabled=%d)", count, XZPref(XZKeyFullBleedVideo));

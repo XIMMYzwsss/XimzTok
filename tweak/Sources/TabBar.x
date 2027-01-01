@@ -229,8 +229,12 @@ static UIVisualEffectView *xzMakeGlassPane(UIView *bar, const void *key, BOOL is
         pane.userInteractionEnabled = NO;
         pane.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         if (isPill) {
-            // Native iOS 26 / VexoraIOS-style bright frosted glass lens — no harsh outline border.
-            pane.contentView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
+            // Native iOS 26 / VexoraIOS-style frosted glass lens — bright, borderless, interactive.
+            UIVisualEffect *pe = pane.effect;
+            if ([pe respondsToSelector:@selector(setInteractive:)]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(pe, @selector(setInteractive:), YES);
+            }
+            pane.contentView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
             pane.layer.borderWidth = 0.0;
         } else {
             pane.contentView.backgroundColor = UIColor.clearColor;
@@ -437,12 +441,24 @@ static void xzUpdateTabBarGlass(UIView *bar) {
         NSArray<UIView *> *navButtons = xzNavButtonsOnly(buttons);
         BOOL isDragging = [objc_getAssociatedObject(bar, kXZTabBarDraggingKey) boolValue];
         if (!isDragging && navButtons.count >= 2 && laidOut >= 4) {
-            UIView *selected = objc_getAssociatedObject(bar, kXZTabBarSelectedBtnKey);
-            if (!selected || ![navButtons containsObject:selected]) {
-                // Default to Home (first nav button) until TikTok reports the active tab.
-                selected = navButtons.firstObject;
-                objc_setAssociatedObject(bar, kXZTabBarSelectedBtnKey, selected, OBJC_ASSOCIATION_ASSIGN);
+            UIView *selected = nil;
+            // Verified in TikTok 48.3.0 Debug Log: statuses=[ 2 1 -1 1 1] -> 2 = SELECTED!
+            for (UIView *b in navButtons) {
+                if ([b respondsToSelector:@selector(currentStatus)]) {
+                    NSInteger s = ((NSInteger (*)(id, SEL))objc_msgSend)(b, @selector(currentStatus));
+                    if (s == 2) {
+                        selected = b;
+                        break;
+                    }
+                }
             }
+            if (!selected) {
+                selected = objc_getAssociatedObject(bar, kXZTabBarSelectedBtnKey);
+            }
+            if (!selected || ![navButtons containsObject:selected]) {
+                selected = navButtons.firstObject;
+            }
+            objc_setAssociatedObject(bar, kXZTabBarSelectedBtnKey, selected, OBJC_ASSOCIATION_ASSIGN);
             pill.hidden = NO;
             xzPlacePillAtButton(bar, pill, selected, NO);
         } else if (navButtons.count == 0) {

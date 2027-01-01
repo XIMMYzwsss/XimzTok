@@ -534,6 +534,57 @@ static void xzGlassInputPillsSoon(UIView *view) {
 %end
 %end
 
+static BOOL gLoggedIMTree;
+
+static void xzLogIMSubtree(UIView *node, UIView *root, NSInteger depth) {
+    if (!node || depth > 2) return;
+    for (UIView *sub in node.subviews) {
+        CGRect f = [sub convertRect:sub.bounds toView:root];
+        CGFloat alpha = sub.backgroundColor ? CGColorGetAlpha(sub.backgroundColor.CGColor) : 0.0;
+        XZLog(@"  im[%ld] %@ (%.0f,%.0f %.0fx%.0f r=%.0f a=%.2f)",
+              (long)depth, NSStringFromClass(sub.class),
+              f.origin.x, f.origin.y, f.size.width, f.size.height,
+              sub.layer.cornerRadius, alpha);
+        xzLogIMSubtree(sub, root, depth + 1);
+    }
+}
+
+// Direct hook on TikTokCommentImpl.TextBgView (verified 362x40 in Debug Log!).
+// Guarantees instant liquid glass the moment the comment sheet opens!
+%group XZCommentTextBg
+%hook _TtC17TikTokCommentImpl10TextBgView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *v = (UIView *)self;
+    xzApplyChromeGlass(v, NO, YES);
+    __weak UIView *wv = v;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (wv && wv.window) xzApplyChromeGlass(wv, NO, YES);
+    });
+}
+- (void)layoutSubviews {
+    %orig;
+    xzApplyChromeGlass((UIView *)self, NO, YES);
+}
+%end
+%end
+
+%group XZIMChatInputVC
+%hook _TtC17TikTokIMImplSwift23ChatInputViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *v = [(UIViewController *)self view];
+    if (!v || !v.window) return;
+    BOOL applied = xzGlassInputPills(v, 0);
+    if (!gLoggedIMTree && v.bounds.size.height > 20.0) {
+        gLoggedIMTree = YES;
+        XZLog(@"IM input VC view=%.0fx%.0f applied=%d", v.bounds.size.width, v.bounds.size.height, applied);
+        xzLogIMSubtree(v, v, 0);
+    }
+}
+%end
+%end
+
 %group XZCommentInputBar
 %hook _TtC17TikTokCommentImpl19TTKCommentInputView
 - (void)didMoveToWindow { %orig; xzGlassInputPillsSoon((UIView *)self); }
@@ -643,6 +694,8 @@ static void xzGlassInputPillsSoon(UIView *view) {
     if (NSClassFromString(@"TTKCapCutEntranceButton")) %init(XZCapCutEnt);
     if (NSClassFromString(@"TTKAutoCutEntranceButton")) %init(XZAutoCutEnt);
     if (NSClassFromString(@"AWEFeedTikBotButton")) %init(XZTacoBot);
+    if (objc_getClass("_TtC17TikTokCommentImpl10TextBgView")) %init(XZCommentTextBg);
+    if (objc_getClass("_TtC17TikTokIMImplSwift23ChatInputViewController")) %init(XZIMChatInputVC);
     if (objc_getClass("_TtC17TikTokCommentImpl19TTKCommentInputView")) %init(XZCommentInputBar);
     if (NSClassFromString(@"TTKCommentInputTextView")) %init(XZCommentInputText);
     if (NSClassFromString(@"GBLCommentInputBarView")) %init(XZGBLCommentInput);
