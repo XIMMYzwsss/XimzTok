@@ -193,10 +193,14 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 }
 - (void)setBackgroundColor:(UIColor *)color {
     if (XZPref(XZKeyGlass) && xzIsVisibleColor(color) && !xzInsideExcludedArea(self)) {
-        objc_setAssociatedObject(self, kXZChromeTintColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIColor *prev = objc_getAssociatedObject(self, kXZChromeTintColorKey);
+        BOOL changed = !prev || ![prev isEqual:color];
+        if (changed) {
+            objc_setAssociatedObject(self, kXZChromeTintColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         UIVisualEffectView *glass = objc_getAssociatedObject(self, kXZChromeGlassKey);
         if (glass) {
-            xzUpdateGlassTint(glass, color);
+            if (changed) xzUpdateGlassTint(glass, color);
             %orig(UIColor.clearColor);
             return;
         }

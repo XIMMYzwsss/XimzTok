@@ -11,6 +11,7 @@ static const void *kXZTabBarGlassKey = &kXZTabBarGlassKey;
 static const void *kXZTabBarSizeKey = &kXZTabBarSizeKey;
 static const void *kXZTabBarTargetMidYKey = &kXZTabBarTargetMidYKey;
 static BOOL gLoggedRealBar;
+static BOOL gUpdatingTabBar;
 
 static BOOL xzIsFakeTabBar(UIView *bar) {
     if (!bar) return NO;
@@ -168,25 +169,32 @@ static CGRect xzVisualUnionInBar(UIView *node, UIView *bar) {
 
 static void xzCenterSingleButton(UIView *btn, UIView *bar, CGFloat glassMidY) {
     if (!btn || !bar || btn.hidden || btn.alpha < 0.05) return;
-    // Skip unlaid-out 0x0 buttons; we'll center them once their own layoutSubviews runs!
     if (btn.bounds.size.height < 16.0 || btn.bounds.size.width < 16.0) return;
 
-    btn.transform = CGAffineTransformIdentity;
+    // Measure without mutating transform so we never trigger a layoutSubviews loop!
+    CGFloat currentTy = btn.transform.ty;
     CGRect visual = xzVisualUnionInBar(btn, bar);
     CGRect ref = !CGRectIsNull(visual) ? visual : [btn convertRect:btn.bounds toView:bar];
-    CGFloat dy = glassMidY - CGRectGetMidY(ref);
-    if (dy < -36.0) dy = -36.0;
-    if (dy > 36.0) dy = 36.0;
-    btn.transform = fabs(dy) > 0.5 ? CGAffineTransformMakeTranslation(0, dy) : CGAffineTransformIdentity;
+    CGFloat unshiftedMidY = CGRectGetMidY(ref) - currentTy;
+    CGFloat targetTy = glassMidY - unshiftedMidY;
+    if (targetTy < -36.0) targetTy = -36.0;
+    if (targetTy > 36.0) targetTy = 36.0;
+    if (fabs(targetTy) <= 0.5) targetTy = 0.0;
+
+    if (fabs(targetTy - currentTy) > 0.5) {
+        btn.transform = targetTy == 0.0 ? CGAffineTransformIdentity : CGAffineTransformMakeTranslation(0, targetTy);
+    }
 }
 
 static void xzCenterButtonFromSelf(UIView *btn) {
-    if (!XZPref(XZKeyGlass) || !btn || !btn.window) return;
+    if (gUpdatingTabBar || !XZPref(XZKeyGlass) || !btn || !btn.window) return;
     for (UIView *walk = btn.superview; walk; walk = walk.superview) {
         if (xzIsRealTabBar(walk)) {
             NSNumber *mid = objc_getAssociatedObject(walk, kXZTabBarTargetMidYKey);
             if (mid) {
+                gUpdatingTabBar = YES;
                 xzCenterSingleButton(btn, walk, mid.doubleValue);
+                gUpdatingTabBar = NO;
             }
             break;
         }
@@ -194,8 +202,10 @@ static void xzCenterButtonFromSelf(UIView *btn) {
 }
 
 static void xzUpdateTabBarGlass(UIView *bar) {
-    if (!bar || !bar.window || bar.hidden || bar.alpha < 0.05) return;
+    if (gUpdatingTabBar || !bar || !bar.window || bar.hidden || bar.alpha < 0.05) return;
     if (xzIsFakeTabBar(bar)) return;
+    gUpdatingTabBar = YES;
+    @try {
 
     UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
     NSArray<UIView *> *buttons = xzRealTabButtons(bar, glass);
@@ -273,9 +283,12 @@ static void xzUpdateTabBarGlass(UIView *bar) {
               (unsigned long)laidOut, glassMidY);
         for (UIView *btn in buttons) {
             CGRect f = [btn convertRect:btn.bounds toView:bar];
-            XZLog(@"  btn %@ (%.0f,%.0f %.0fx%.0f mid=%.1f)",
-                  NSStringFromClass(btn.class), f.origin.x, f.origin.y, f.size.width, f.size.height, CGRectGetMidY(f));
+            XZLog(@"  btn %@ (%.0f,%.0f %.0fx%.0f mid=%.1f ty=%.1f)",
+                  NSStringFromClass(btn.class), f.origin.x, f.origin.y, f.size.width, f.size.height, CGRectGetMidY(f), btn.transform.ty);
         }
+    }
+    } @finally {
+        gUpdatingTabBar = NO;
     }
 }
 
