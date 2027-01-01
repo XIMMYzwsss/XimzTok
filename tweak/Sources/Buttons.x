@@ -8,7 +8,7 @@
 
 static const void *kXZChromeGlassKey = &kXZChromeGlassKey;
 static const void *kXZChromeFrameKey = &kXZChromeFrameKey;
-static const void *kXZChromeHasBgKey = &kXZChromeHasBgKey;
+static const void *kXZChromeTintColorKey = &kXZChromeTintColorKey;
 static NSMutableSet<NSString *> *gLoggedClasses;
 
 static BOOL xzInsideExcludedArea(UIView *view) {
@@ -48,34 +48,18 @@ static BOOL xzAlreadyNativeGlass(UIView *view) {
     return NO;
 }
 
-static BOOL xzIsSaturatedAccent(UIColor *color) {
-    if (!color) return NO;
-    CGFloat h = 0, s = 0, b = 0, a = 0;
-    if (![color getHue:&h saturation:&s brightness:&b alpha:&a]) return NO;
-    return a > 0.5 && s > 0.45 && b > 0.35;
+static BOOL xzIsVisibleColor(UIColor *color) {
+    return color && CGColorGetAlpha(color.CGColor) >= 0.12;
 }
 
-static BOOL xzIsVisibleFill(UIColor *color) {
-    if (!color) return NO;
-    CGFloat alpha = CGColorGetAlpha(color.CGColor);
-    if (alpha < 0.12) return NO;
-    return !xzIsSaturatedAccent(color);
-}
-
-static BOOL xzHasEligibleBackground(UIView *view, UIView *glass) {
-    if ([objc_getAssociatedObject(view, kXZChromeHasBgKey) boolValue]) return YES;
-
-    if (xzIsSaturatedAccent(view.backgroundColor)) return NO;
+static UIColor *xzCaptureOriginalColor(UIView *view, UIView *glass) {
+    if (xzIsVisibleColor(view.backgroundColor)) return view.backgroundColor;
     if (view.layer.backgroundColor) {
-        UIColor *layerColor = [UIColor colorWithCGColor:view.layer.backgroundColor];
-        if (xzIsSaturatedAccent(layerColor)) return NO;
+        UIColor *lc = [UIColor colorWithCGColor:view.layer.backgroundColor];
+        if (xzIsVisibleColor(lc)) return lc;
     }
 
-    if (xzIsVisibleFill(view.backgroundColor)) return YES;
-    if (view.layer.backgroundColor && xzIsVisibleFill([UIColor colorWithCGColor:view.layer.backgroundColor])) {
-        return YES;
-    }
-
+    // Check immediate full-size non-image/non-label backdrop subview.
     CGSize size = view.bounds.size;
     for (UIView *sub in view.subviews) {
         if (sub == glass || sub.hidden || sub.alpha < 0.12) continue;
@@ -83,16 +67,50 @@ static BOOL xzHasEligibleBackground(UIView *view, UIView *glass) {
             continue;
         }
         if (sub.bounds.size.width >= size.width * 0.85 && sub.bounds.size.height >= size.height * 0.75) {
-            if (xzIsSaturatedAccent(sub.backgroundColor)) return NO;
-            if (xzIsVisibleFill(sub.backgroundColor)) {
+            if (xzIsVisibleColor(sub.backgroundColor)) {
+                UIColor *captured = sub.backgroundColor;
                 sub.backgroundColor = UIColor.clearColor;
                 sub.opaque = NO;
                 sub.layer.backgroundColor = UIColor.clearColor.CGColor;
-                return YES;
+                return captured;
             }
         }
     }
-    return NO;
+
+    return objc_getAssociatedObject(view, kXZChromeTintColorKey);
+}
+
+static UIVisualEffect *xzTintedGlassEffect(UIColor *origColor) {
+    Class glassCls = NSClassFromString(@"UIGlassEffect");
+    if (glassCls && [glassCls respondsToSelector:@selector(effectWithStyle:)]) {
+        UIVisualEffect *effect = ((UIVisualEffect *(*)(id, SEL, NSInteger))objc_msgSend)(glassCls, @selector(effectWithStyle:), 0);
+        if (effect) {
+            if (origColor && [effect respondsToSelector:@selector(setTintColor:)]) {
+                CGFloat h = 0, s = 0, b = 0, a = 0;
+                BOOL hasHSB = [origColor getHue:&h saturation:&s brightness:&b alpha:&a];
+                CGFloat tintAlpha = (hasHSB && s > 0.35) ? 0.55 : 0.32;
+                UIColor *tint = [origColor colorWithAlphaComponent:MIN(0.75, MAX(0.18, tintAlpha))];
+                ((void (*)(id, SEL, id))objc_msgSend)(effect, @selector(setTintColor:), tint);
+            }
+            return effect;
+        }
+    }
+    return XZGlassEffect();
+}
+
+static void xzUpdateGlassTint(UIVisualEffectView *glass, UIColor *origColor) {
+    if (!glass || !origColor) return;
+    glass.effect = xzTintedGlassEffect(origColor);
+
+    CGFloat h = 0, s = 0, b = 0, a = 0;
+    BOOL hasHSB = [origColor getHue:&h saturation:&s brightness:&b alpha:&a];
+    // Subtle color-matched translucent fill + crisp edge highlight.
+    CGFloat fillAlpha = (hasHSB && s > 0.35) ? 0.30 : (b > 0.7 ? 0.16 : 0.22);
+    glass.contentView.backgroundColor = [origColor colorWithAlphaComponent:fillAlpha];
+    glass.layer.borderWidth = 0.5;
+    glass.layer.borderColor = (hasHSB && s > 0.35)
+        ? [origColor colorWithAlphaComponent:0.55].CGColor
+        : [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
 }
 
 static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
@@ -105,7 +123,6 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
         return;
     }
 
-    // Do not double-glass buttons already using TikTok's native Liquid Glass engine.
     if (!glass && xzAlreadyNativeGlass(view)) return;
 
     CGSize size = view.bounds.size;
@@ -113,22 +130,29 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (search) {
         if (size.height > 64) return;
     } else {
-        if (size.height > 58 || size.width > 300) return;
+        if (size.height > 60 || size.width > 340) return;
     }
 
-    if (!xzHasEligibleBackground(view, glass)) {
+    UIColor *origColor = xzCaptureOriginalColor(view, glass);
+    if (!xzIsVisibleColor(origColor)) {
         if (glass) glass.hidden = YES;
         return;
     }
-    objc_setAssociatedObject(view, kXZChromeHasBgKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    UIColor *prevColor = objc_getAssociatedObject(view, kXZChromeTintColorKey);
+    BOOL colorChanged = !prevColor || ![prevColor isEqual:origColor];
+    objc_setAssociatedObject(view, kXZChromeTintColorKey, origColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if (!glass) {
-        glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
+        glass = [[UIVisualEffectView alloc] initWithEffect:xzTintedGlassEffect(origColor)];
         glass.userInteractionEnabled = NO;
         glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        glass.layer.borderWidth = 0.5;
-        glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
         objc_setAssociatedObject(view, kXZChromeGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        colorChanged = YES;
+    }
+
+    if (colorChanged) {
+        xzUpdateGlassTint(glass, origColor);
     }
 
     if (glass.superview != view) {
@@ -153,19 +177,31 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 
     NSString *clsName = NSStringFromClass(view.class);
     if (!gLoggedClasses) gLoggedClasses = [NSMutableSet set];
-    if (gLoggedClasses.count < 16 && ![gLoggedClasses containsObject:clsName]) {
+    if (gLoggedClasses.count < 20 && ![gLoggedClasses containsObject:clsName]) {
         [gLoggedClasses addObject:clsName];
         XZLog(@"glass button: %@ (%.0fx%.0f)", clsName, size.width, size.height);
     }
 }
 
 // Broad backgrounded-button coverage via UIButton base class.
-// Safe because xzHasEligibleBackground skips transparent icon buttons & saturated CTAs,
-// and xzInsideExcludedArea skips Like/Comment/Favorite/Share, tab bar, and XZ settings.
+// Captures the button's original color (even when set via setBackgroundColor:)
+// so the liquid glass matches the original color!
 %hook UIButton
 - (void)layoutSubviews {
     %orig;
     xzApplyChromeGlass((UIView *)self, NO, NO);
+}
+- (void)setBackgroundColor:(UIColor *)color {
+    if (XZPref(XZKeyGlass) && xzIsVisibleColor(color) && !xzInsideExcludedArea(self)) {
+        objc_setAssociatedObject(self, kXZChromeTintColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIVisualEffectView *glass = objc_getAssociatedObject(self, kXZChromeGlassKey);
+        if (glass) {
+            xzUpdateGlassTint(glass, color);
+            %orig(UIColor.clearColor);
+            return;
+        }
+    }
+    %orig;
 }
 %end
 

@@ -9,12 +9,19 @@
 
 static const void *kXZTabBarGlassKey = &kXZTabBarGlassKey;
 static const void *kXZTabBarSizeKey = &kXZTabBarSizeKey;
+static const void *kXZTabBarTargetMidYKey = &kXZTabBarTargetMidYKey;
 static BOOL gLoggedRealBar;
 
 static BOOL xzIsFakeTabBar(UIView *bar) {
     if (!bar) return NO;
     NSString *name = NSStringFromClass(bar.class);
     return [name isEqualToString:@"TTKFakeTabBar"] || [name hasSuffix:@".TTKFakeTabBar"];
+}
+
+static BOOL xzIsRealTabBar(UIView *view) {
+    if (!view) return NO;
+    NSString *name = NSStringFromClass(view.class);
+    return [name isEqualToString:@"TTKTabBar"] || [name hasSuffix:@".TTKTabBar"];
 }
 
 static BOOL xzIsTabButtonName(NSString *name) {
@@ -114,8 +121,6 @@ static void xzCollectButtonsFromHierarchy(UIView *node, UIView *bar, UIView *gla
     }
 }
 
-// Prefer TTKTabBar's own -[TTKTabBar buttons] array (found in MusicallyCore 48.3.0),
-// then merge any additional tab buttons found in the subview hierarchy.
 static NSArray<UIView *> *xzRealTabButtons(UIView *bar, UIView *glass) {
     NSMutableArray<UIView *> *result = [NSMutableArray array];
     SEL buttonsSel = @selector(buttons);
@@ -140,21 +145,56 @@ static NSArray<UIView *> *xzRealTabButtons(UIView *bar, UIView *glass) {
     return result;
 }
 
-static void xzLogBarTree(UIView *node, UIView *bar, NSInteger depth) {
-    if (!node || depth > 2) return;
+// Compute the actual visual bounds (union of visible UIImageView/UILabel subviews)
+// inside a tab button in bar coordinates so icons + labels land dead-center vertically.
+static CGRect xzVisualUnionInBar(UIView *node, UIView *bar) {
+    CGRect acc = CGRectNull;
     for (UIView *sub in node.subviews) {
-        CGRect f = [sub convertRect:sub.bounds toView:bar];
-        XZLog(@"  bar[%ld] %@ (%.0f,%.0f %.0fx%.0f) h=%d",
-              (long)depth, NSStringFromClass(sub.class),
-              f.origin.x, f.origin.y, f.size.width, f.size.height, sub.hidden);
-        xzLogBarTree(sub, bar, depth + 1);
+        if (sub.hidden || sub.alpha < 0.05) continue;
+        if ([sub isKindOfClass:UIImageView.class] || [sub isKindOfClass:UILabel.class]) {
+            if (sub.bounds.size.width >= 4.0 && sub.bounds.size.height >= 4.0) {
+                CGRect r = [sub convertRect:sub.bounds toView:bar];
+                acc = CGRectIsNull(acc) ? r : CGRectUnion(acc, r);
+            }
+            continue;
+        }
+        CGRect inner = xzVisualUnionInBar(sub, bar);
+        if (!CGRectIsNull(inner)) {
+            acc = CGRectIsNull(acc) ? inner : CGRectUnion(acc, inner);
+        }
+    }
+    return acc;
+}
+
+static void xzCenterSingleButton(UIView *btn, UIView *bar, CGFloat glassMidY) {
+    if (!btn || !bar || btn.hidden || btn.alpha < 0.05) return;
+    // Skip unlaid-out 0x0 buttons; we'll center them once their own layoutSubviews runs!
+    if (btn.bounds.size.height < 16.0 || btn.bounds.size.width < 16.0) return;
+
+    btn.transform = CGAffineTransformIdentity;
+    CGRect visual = xzVisualUnionInBar(btn, bar);
+    CGRect ref = !CGRectIsNull(visual) ? visual : [btn convertRect:btn.bounds toView:bar];
+    CGFloat dy = glassMidY - CGRectGetMidY(ref);
+    if (dy < -36.0) dy = -36.0;
+    if (dy > 36.0) dy = 36.0;
+    btn.transform = fabs(dy) > 0.5 ? CGAffineTransformMakeTranslation(0, dy) : CGAffineTransformIdentity;
+}
+
+static void xzCenterButtonFromSelf(UIView *btn) {
+    if (!XZPref(XZKeyGlass) || !btn || !btn.window) return;
+    for (UIView *walk = btn.superview; walk; walk = walk.superview) {
+        if (xzIsRealTabBar(walk)) {
+            NSNumber *mid = objc_getAssociatedObject(walk, kXZTabBarTargetMidYKey);
+            if (mid) {
+                xzCenterSingleButton(btn, walk, mid.doubleValue);
+            }
+            break;
+        }
     }
 }
 
 static void xzUpdateTabBarGlass(UIView *bar) {
     if (!bar || !bar.window || bar.hidden || bar.alpha < 0.05) return;
-    // TTKFakeTabBar is a proxy UITabBar holding iOS 26's _UITabButton duplicates.
-    // Never draw a second glass capsule or shift buttons on the proxy bar.
     if (xzIsFakeTabBar(bar)) return;
 
     UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
@@ -214,30 +254,27 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     }
     glass.hidden = NO;
 
-    // Reset transforms, measure each real tab button's vertical midpoint in bar coordinates,
-    // and shift each one directly into the center of the glass capsule.
     CGFloat glassMidY = CGRectGetMidY(target);
+    objc_setAssociatedObject(bar, kXZTabBarTargetMidYKey, @(glassMidY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    NSUInteger laidOut = 0;
     for (UIView *btn in buttons) {
-        btn.transform = CGAffineTransformIdentity;
-        CGRect frame = [btn convertRect:btn.bounds toView:bar];
-        CGFloat dy = glassMidY - CGRectGetMidY(frame);
-        if (dy < -32.0) dy = -32.0;
-        if (dy > 32.0) dy = 32.0;
-        btn.transform = fabs(dy) > 0.5 ? CGAffineTransformMakeTranslation(0, dy) : CGAffineTransformIdentity;
+        if (btn.bounds.size.height >= 16.0 && btn.bounds.size.width >= 16.0) {
+            laidOut++;
+            xzCenterSingleButton(btn, bar, glassMidY);
+        }
     }
 
-    if (!gLoggedRealBar && buttons.count > 0) {
+    // Wait to log until buttons actually have non-zero laid-out frames.
+    if (!gLoggedRealBar && laidOut >= 4) {
         gLoggedRealBar = YES;
-        XZLog(@"realBar=%@ size=%.0fx%.0f safeB=%.0f btns=%lu glassMid=%.1f",
+        XZLog(@"realBar=%@ size=%.0fx%.0f safeB=%.0f laidOut=%lu glassMid=%.1f",
               NSStringFromClass(bar.class), size.width, size.height, bottomInset,
-              (unsigned long)buttons.count, glassMidY);
+              (unsigned long)laidOut, glassMidY);
         for (UIView *btn in buttons) {
             CGRect f = [btn convertRect:btn.bounds toView:bar];
             XZLog(@"  btn %@ (%.0f,%.0f %.0fx%.0f mid=%.1f)",
                   NSStringFromClass(btn.class), f.origin.x, f.origin.y, f.size.width, f.size.height, CGRectGetMidY(f));
-        }
-        if (buttons.count < 4) {
-            xzLogBarTree(bar, bar, 0);
         }
     }
 }
@@ -265,11 +302,28 @@ static void xzUpdateTabBarGlass(UIView *bar) {
 %end
 %end
 
+%group XZTTKTabBarBtn
+%hook TTKTabBarButton
+- (void)layoutSubviews {
+    %orig;
+    xzCenterButtonFromSelf((UIView *)self);
+}
+%end
+%end
+
+%group XZPlusBtn
+%hook AWETabBarPlusButton
+- (void)layoutSubviews {
+    %orig;
+    xzCenterButtonFromSelf((UIView *)self);
+}
+%end
+%end
+
 %ctor {
     %init;
-    if (NSClassFromString(@"TTKTabBar")) {
-        %init(XZTTKTabBar);
-    } else {
-        XZWarn(@"TTKTabBar class missing; using UITabBar only");
-    }
+    if (NSClassFromString(@"TTKTabBar")) %init(XZTTKTabBar);
+    else XZWarn(@"TTKTabBar class missing; using UITabBar only");
+    if (NSClassFromString(@"TTKTabBarButton")) %init(XZTTKTabBarBtn);
+    if (NSClassFromString(@"AWETabBarPlusButton")) %init(XZPlusBtn);
 }
