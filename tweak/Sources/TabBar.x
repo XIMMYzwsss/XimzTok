@@ -323,6 +323,12 @@ static void xzRecordSelectedButton(UIView *btn, BOOL animated) {
 
 static void xzActivateTabButton(UIView *btn) {
     if (!btn) return;
+    // If this tab is ALREADY selected (currentStatus == 2 in TikTok 48.3.0), do NOT re-tap it —
+    // re-tapping an already-active Home tab triggers pull-to-refresh on the Home feed!
+    if ([btn respondsToSelector:@selector(currentStatus)]) {
+        NSInteger status = ((NSInteger (*)(id, SEL))objc_msgSend)(btn, @selector(currentStatus));
+        if (status == 2) return;
+    }
     // Try TikTok's real single-tap handler first (verified in MusicallyCore 48.3.0).
     if ([btn respondsToSelector:@selector(onTapWithSender:)]) {
         UIGestureRecognizer *tap = nil;
@@ -348,7 +354,20 @@ static void xzActivateTabButton(UIView *btn) {
 
 @implementation XZTabBarPanDelegate
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
-    return YES;
+    // Never recognize simultaneously with another pan/swipe gesture (such as TikTok's video progress-bar seek pan!).
+    if ([otherGestureRecognizer isKindOfClass:UIPanGestureRecognizer.class]
+        || [otherGestureRecognizer isKindOfClass:UISwipeGestureRecognizer.class]) {
+        return NO;
+    }
+    return NO;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    // When a drag starts inside our glass tab capsules, block TikTok's video seek pan from stealing or sharing it.
+    // Touches above the capsules (on the video seek bar) are rejected in shouldReceiveTouch:, so normal video seeking still works 100%!
+    if ([otherGestureRecognizer isKindOfClass:UIPanGestureRecognizer.class] && otherGestureRecognizer.view != self.bar) {
+        return YES;
+    }
+    return NO;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
     UIView *bar = self.bar;
@@ -357,9 +376,10 @@ static void xzActivateTabButton(UIView *btn) {
     UIVisualEffectView *right = objc_getAssociatedObject(bar, kXZRightGlassKey);
     if (!left || left.hidden) return NO;
     CGPoint pt = [touch locationInView:bar];
+    // Strictly confine touch reception to the glass capsules (no upward bleed into the video seek bar at y=0).
     CGRect span = left.frame;
     if (right && !right.hidden) span = CGRectUnion(span, right.frame);
-    return CGRectContainsPoint(CGRectInset(span, -4.0, -8.0), pt);
+    return CGRectContainsPoint(CGRectInset(span, -2.0, 0.0), pt);
 }
 @end
 
@@ -465,7 +485,7 @@ static void xzUpdateTabBarGlass(UIView *bar) {
             XZTabBarPanDelegate *del = [XZTabBarPanDelegate new];
             del.bar = bar;
             UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:bar action:@selector(xzHandleGlassPillPan:)];
-            pan.cancelsTouchesInView = NO;
+            pan.cancelsTouchesInView = YES;
             pan.maximumNumberOfTouches = 1;
             pan.delegate = del;
             [bar addGestureRecognizer:pan];
