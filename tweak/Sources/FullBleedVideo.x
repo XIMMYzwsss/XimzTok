@@ -61,14 +61,29 @@ static CGSize xzReadTTPlayerVideoSize(UIView *ttPlayerView) {
     return sz;
 }
 
+// Apply a centered frame using bounds + center (safe with autoresizing & transforms)
+// so a tall AspectFill video NEVER ends up shifted to the left with a negative origin.x.
 static void xzSetFrameIfNeeded(UIView *v, CGRect desired) {
     if (!v) return;
-    CGRect cur = v.frame;
-    if (fabs(cur.origin.x - desired.origin.x) > 0.5
-        || fabs(cur.origin.y - desired.origin.y) > 0.5
-        || fabs(cur.size.width - desired.size.width) > 0.5
-        || fabs(cur.size.height - desired.size.height) > 0.5) {
-        v.frame = desired;
+    if (CGAffineTransformIsIdentity(v.transform)) {
+        CGRect cur = v.frame;
+        if (fabs(cur.origin.x - desired.origin.x) > 0.5
+            || fabs(cur.origin.y - desired.origin.y) > 0.5
+            || fabs(cur.size.width - desired.size.width) > 0.5
+            || fabs(cur.size.height - desired.size.height) > 0.5) {
+            v.frame = desired;
+        }
+    } else {
+        CGRect desiredBounds = CGRectMake(0.0, 0.0, desired.size.width, desired.size.height);
+        CGPoint desiredCenter = CGPointMake(CGRectGetMidX(desired), CGRectGetMidY(desired));
+        if (fabs(v.bounds.size.width - desiredBounds.size.width) > 0.5
+            || fabs(v.bounds.size.height - desiredBounds.size.height) > 0.5) {
+            v.bounds = desiredBounds;
+        }
+        if (fabs(v.center.x - desiredCenter.x) > 0.5
+            || fabs(v.center.y - desiredCenter.y) > 0.5) {
+            v.center = desiredCenter;
+        }
     }
 }
 
@@ -308,10 +323,18 @@ static void xzLayoutTTPlayerViewSurface(UIView *ttPlayerView, CGSize screenSize)
     if (aspect <= 0.05) return;
 
     CGRect desired = xzTargetMediaFrameForAspect(aspect, screenSize);
+    // Clear autoresizingMask on the render surface so resizing ttPlayerView from 843 -> 926
+    // never adds a bogus delta that leaves origin.x shifted to the left!
+    if (renderView.autoresizingMask != UIViewAutoresizingNone) {
+        renderView.autoresizingMask = UIViewAutoresizingNone;
+    }
     xzSetFrameIfNeeded(renderView, desired);
 
     UIView *alpha3D = xzIvarView(ttPlayerView, @"_alpha3DView");
     if (alpha3D && !alpha3D.hidden) {
+        if (alpha3D.autoresizingMask != UIViewAutoresizingNone) {
+            alpha3D.autoresizingMask = UIViewAutoresizingNone;
+        }
         xzSetFrameIfNeeded(alpha3D, desired);
     }
 }
@@ -816,6 +839,19 @@ static void xzRefreshTTPlayerViewIfFeed(UIView *v) {
 
 %group XZTTPlayerView
 %hook TTPlayerView
+- (CGRect)scaledRectFrom:(CGRect)bounds ratio:(double)ratio scaleType:(NSInteger)scaleType {
+    if (XZPref(XZKeyFullBleedVideo) && bounds.size.width >= 200.0 && bounds.size.height >= 400.0) {
+        CGSize screenSize = CGSizeZero;
+        if (xzFindFeedCellRoot((UIView *)self, &screenSize)) {
+            if (ratio > 0.05) {
+                // TTPlayerView passes width / height as `ratio`, so media aspect (H/W) is 1.0 / ratio.
+                CGFloat aspect = 1.0 / ratio;
+                return xzTargetMediaFrameForAspect(aspect, screenSize);
+            }
+        }
+    }
+    return %orig;
+}
 - (void)updateVideoFrame {
     %orig;
     xzRefreshTTPlayerViewIfFeed((UIView *)self);
