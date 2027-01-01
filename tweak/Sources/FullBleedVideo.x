@@ -22,6 +22,8 @@
 //        zoom/stretch; fit width and center vertically in the full screen (midY = winHeight * 0.5).
 
 static const CGFloat kXZFullscreenMinPortraitAspect = 1.45;
+static const void *kXZGradSweptKey = &kXZGradSweptKey;
+static const void *kXZCellUnclippedKey = &kXZCellUnclippedKey;
 static BOOL gExpandingVideo;
 static BOOL gLoggedVideoExpand;
 static BOOL gLoggedPhotoExpand;
@@ -254,22 +256,18 @@ static UIView *xzFindFeedCellRoot(UIView *view, CGSize *outScreenSize) {
 static int xzUnclipContainersAboveTable(UIView *startView, UIWindow *win, BOOL isActiveCell) {
     int unclipped = 0;
     for (UIView *w = startView; w && w != win; w = w.superview) {
+        if ([w isKindOfClass:UITabBar.class]) continue;
         NSString *wn = NSStringFromClass(w.class);
-        if ([w isKindOfClass:UITabBar.class] || [wn containsString:@"TabBar"]) continue;
+        if ([wn containsString:@"TabBar"]) continue;
         if ([w isKindOfClass:UITableViewCell.class]) {
             if (isActiveCell) {
                 if (w.clipsToBounds) { w.clipsToBounds = NO; w.layer.masksToBounds = NO; unclipped++; }
-                if (w.layer.zPosition != 10.0) w.layer.zPosition = 10.0;
                 UIView *cv = ((UITableViewCell *)w).contentView;
                 if (cv && cv.clipsToBounds) { cv.clipsToBounds = NO; cv.layer.masksToBounds = NO; }
-            } else {
-                if (!w.clipsToBounds) { w.clipsToBounds = YES; w.layer.masksToBounds = YES; }
-                if (w.layer.zPosition != 0.0) w.layer.zPosition = 0.0;
             }
             continue;
         }
-        BOOL aboveOrIsTable = [w isKindOfClass:UITableView.class];
-        if (isActiveCell || aboveOrIsTable) {
+        if (isActiveCell || [w isKindOfClass:UITableView.class]) {
             if (w.clipsToBounds) {
                 w.clipsToBounds = NO;
                 w.layer.masksToBounds = NO;
@@ -412,6 +410,14 @@ static void xzSyncPlayerHierarchyRecursive(UIView *node, CGSize screenSize, NSIn
     }
 }
 
+static void xzSweepGradientsOnce(UIView *cellRoot, CGSize cellSize) {
+    if (!cellRoot || cellSize.width < 200.0 || cellSize.height < 400.0) return;
+    NSValue *prev = objc_getAssociatedObject(cellRoot, kXZGradSweptKey);
+    if (prev && CGSizeEqualToSize(prev.CGSizeValue, cellSize)) return;
+    objc_setAssociatedObject(cellRoot, kXZGradSweptKey, [NSValue valueWithCGSize:cellSize], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    xzHideBottomGradientsRecursive(cellRoot, cellRoot, cellSize, 0);
+}
+
 static void xzExpandFeedPlayerContainer(UIView *containerView) {
     if (gExpandingVideo || !XZPref(XZKeyFullBleedVideo) || !containerView || !containerView.window || !containerView.superview) {
         return;
@@ -423,20 +429,28 @@ static void xzExpandFeedPlayerContainer(UIView *containerView) {
     UIWindow *win = containerView.window;
     CGSize cs = cellRoot.bounds.size;
     CGFloat realGap = screenSize.height - cs.height;
-    xzHideBottomGradientsRecursive(cellRoot, cellRoot, cs, 0);
 
-    CGRect cellInWin = [cellRoot convertRect:cellRoot.bounds toView:win];
-    BOOL isActiveOnScreen = (cellInWin.origin.y > -screenSize.height * 0.45 && cellInWin.origin.y < screenSize.height * 0.45);
+    // Only sweep gradients once per cell size (never on every scroll/layout tick!)
+    xzSweepGradientsOnce(cellRoot, cs);
+
+    // Fast path: if already at full screen size and unclipped, only sync media surfaces!
+    CGRect targetFrame = CGRectMake(0.0, 0.0, screenSize.width, screenSize.height);
+    BOOL sizeAlreadyFull = (fabs(containerView.frame.size.height - targetFrame.size.height) <= 0.5
+        && fabs(containerView.frame.size.width - targetFrame.size.width) <= 0.5
+        && fabs(containerView.frame.origin.y) <= 0.5);
+    if (sizeAlreadyFull && objc_getAssociatedObject(cellRoot, kXZCellUnclippedKey)) {
+        return;
+    }
 
     gExpandingVideo = YES;
     @try {
-        int unclipped = xzUnclipContainersAboveTable(containerView, win, isActiveOnScreen);
-        CGRect targetFrame = CGRectMake(0.0, 0.0, screenSize.width, screenSize.height);
+        int unclipped = xzUnclipContainersAboveTable(containerView, win, YES);
+        objc_setAssociatedObject(cellRoot, kXZCellUnclippedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         xzSetFrameIfNeeded(containerView, targetFrame);
         if (!containerView.clipsToBounds) containerView.clipsToBounds = YES;
         xzSyncPlayerHierarchyRecursive(containerView, screenSize, 0);
 
-        if (!gLoggedVideoExpand && isActiveOnScreen && realGap > 10.0) {
+        if (!gLoggedVideoExpand && realGap > 10.0) {
             gLoggedVideoExpand = YES;
             XZLog(@"full-bleed expanded %@ -> %.0fx%.0f (gap=+%.0f unclipped=%d)",
                   NSStringFromClass(containerView.class), targetFrame.size.width, targetFrame.size.height, realGap, unclipped);
@@ -446,8 +460,7 @@ static void xzExpandFeedPlayerContainer(UIView *containerView) {
     }
 }
 
-// Photo Carousel VC: ONLY unclip views (NEVER mutate vc.view.frame or collectionView.frame,
-// which caused UIKit's _updateContentOverlayInsetsFromParentIfNecessary freeze loop!).
+// Photo Carousel VC: ONLY unclip views once per cell (NEVER mutate vc.view.frame or collectionView.frame).
 static void xzPreparePhotoAlbumVCForFullBleed(UIViewController *vc) {
     if (gExpandingVideo || !XZPref(XZKeyFullBleedVideo) || !vc || !vc.isViewLoaded) return;
     UIView *v = vc.view;
@@ -456,14 +469,13 @@ static void xzPreparePhotoAlbumVCForFullBleed(UIViewController *vc) {
     UIView *cellRoot = xzFindFeedCellRoot(v, &screenSize);
     if (!cellRoot) return;
 
-    UIWindow *win = v.window;
-    xzHideBottomGradientsRecursive(cellRoot, cellRoot, cellRoot.bounds.size, 0);
-    CGRect cellInWin = [cellRoot convertRect:cellRoot.bounds toView:win];
-    BOOL isActive = (cellInWin.origin.y > -screenSize.height * 0.45 && cellInWin.origin.y < screenSize.height * 0.45);
+    xzSweepGradientsOnce(cellRoot, cellRoot.bounds.size);
+    if (objc_getAssociatedObject(cellRoot, kXZCellUnclippedKey)) return;
 
     gExpandingVideo = YES;
     @try {
-        xzUnclipContainersAboveTable(v, win, isActive);
+        xzUnclipContainersAboveTable(v, v.window, YES);
+        objc_setAssociatedObject(cellRoot, kXZCellUnclippedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (v.clipsToBounds) { v.clipsToBounds = NO; v.layer.masksToBounds = NO; }
         UIView *col = xzIvarView(vc, @"_collectionView");
         if (col && col.clipsToBounds) {
@@ -623,39 +635,16 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 %end
 %end
 
-// Instant 0ms active-cell unclipping on every scroll tick of AWENewFeedTableView!
+// Unclip AWENewFeedTableView once on attach (NEVER inside layoutSubviews on every scroll tick!).
 %group XZFeedTableScrollSync
 %hook AWENewFeedTableView
-- (void)layoutSubviews {
+- (void)didMoveToWindow {
     %orig;
-    if (gExpandingVideo || !XZPref(XZKeyFullBleedVideo)) return;
+    if (!XZPref(XZKeyFullBleedVideo)) return;
     UITableView *tv = (UITableView *)self;
-    UIWindow *win = tv.window;
-    if (!win) return;
-    CGSize ws = win.bounds.size;
-    if (ws.height < 500.0) return;
-
-    if (tv.clipsToBounds) {
+    if (tv.window && tv.clipsToBounds) {
         tv.clipsToBounds = NO;
         tv.layer.masksToBounds = NO;
-    }
-    for (UITableViewCell *cell in tv.visibleCells) {
-        CGRect inWin = [cell convertRect:cell.bounds toView:win];
-        BOOL active = (inWin.origin.y > -ws.height * 0.45 && inWin.origin.y < ws.height * 0.45);
-        if (active) {
-            if (cell.clipsToBounds) { cell.clipsToBounds = NO; cell.layer.masksToBounds = NO; }
-            if (cell.contentView.clipsToBounds) { cell.contentView.clipsToBounds = NO; cell.contentView.layer.masksToBounds = NO; }
-            if (cell.layer.zPosition != 10.0) cell.layer.zPosition = 10.0;
-            for (UIView *sub in cell.contentView.subviews) {
-                if (sub.clipsToBounds && sub.bounds.size.height < ws.height - 10.0) {
-                    sub.clipsToBounds = NO;
-                    sub.layer.masksToBounds = NO;
-                }
-            }
-        } else {
-            if (!cell.clipsToBounds) { cell.clipsToBounds = YES; cell.layer.masksToBounds = YES; }
-            if (cell.layer.zPosition != 0.0) cell.layer.zPosition = 0.0;
-        }
     }
 }
 %end
@@ -747,16 +736,12 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
     %orig;
     xzExpandFeedPlayerContainer((UIView *)self);
 }
-- (void)layoutSubviews {
-    %orig;
-    xzExpandFeedPlayerContainer((UIView *)self);
-}
 %end
 %end
 
 %group XZIESHostView
 %hook IESVideoPlayerHostView
-- (void)layoutSubviews {
+- (void)didMoveToWindow {
     %orig;
     if (!gExpandingVideo && XZPref(XZKeyFullBleedVideo)) {
         UIView *v = (UIView *)self;
@@ -764,13 +749,11 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
         if (xzFindFeedCellRoot(v, &screenSize)) {
             gExpandingVideo = YES;
             @try {
-                CGRect fullBounds = CGRectMake(0.0, 0.0, screenSize.width, screenSize.height);
-                xzSetFrameIfNeeded(v, fullBounds);
+                xzSetFrameIfNeeded(v, CGRectMake(0.0, 0.0, screenSize.width, screenSize.height));
                 UIView *cover = xzIvarView(v, @"_coverImageView");
                 if ([cover isKindOfClass:UIImageView.class]) {
                     xzLayoutCoverImageView((UIImageView *)cover, screenSize);
                 }
-                xzSyncPlayerHierarchyRecursive(v, screenSize, 0);
             } @finally {
                 gExpandingVideo = NO;
             }
@@ -782,7 +765,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 
 %group XZMediaContainerView
 %hook TTKMediaPlayerContainerView
-- (void)layoutSubviews {
+- (void)didMoveToWindow {
     %orig;
     if (!gExpandingVideo && XZPref(XZKeyFullBleedVideo)) {
         UIView *v = (UIView *)self;
@@ -803,7 +786,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 
 %group XZEngineWrapperView
 %hook TTVideoEnginePlayerViewWrapper
-- (void)layoutSubviews {
+- (void)didMoveToWindow {
     %orig;
     if (!gExpandingVideo && XZPref(XZKeyFullBleedVideo)) {
         UIView *v = (UIView *)self;
