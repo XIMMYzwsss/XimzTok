@@ -12,6 +12,7 @@ static const void *kXZChromeTintColorKey = &kXZChromeTintColorKey;
 static NSMutableSet<NSString *> *gLoggedClasses;
 
 static BOOL xzInsideExcludedArea(UIView *view) {
+    BOOL insideFeedMain = NO;
     for (UIView *walk = view; walk; walk = walk.superview) {
         if ([walk isKindOfClass:UITabBar.class]) return YES;
         NSString *name = NSStringFromClass(walk.class);
@@ -23,8 +24,17 @@ static BOOL xzInsideExcludedArea(UIView *view) {
             || [name localizedCaseInsensitiveContainsString:@"tabbarplus"]) {
             return YES;
         }
-        // Never touch feed right-rail interaction buttons (like, comment, favorite/bookmark, share).
-        if ([name containsString:@"PlayInteraction"]
+        // Surgically exclude ONLY the feed right-rail buttons (Like, Comment, Favorite/Bookmark,
+        // Share, Avatar, Music disc) — WITHOUT blocking translucent pills/tags/anchors on the feed!
+        if ([name containsString:@"PlayInteractionRight"]
+            || [name containsString:@"PlayInteractionUniteRight"]
+            || [name containsString:@"PlayInteractionUserAvatar"]
+            || [name containsString:@"PlayInteractionMusic"]
+            || [name containsString:@"AuthorUserNameButton"]
+            || [name containsString:@"BottomActionLike"]
+            || [name containsString:@"BottomActionComment"]
+            || [name containsString:@"BottomActionFavorite"]
+            || [name containsString:@"BottomActionShare"]
             || [name containsString:@"DiggButton"]
             || [name containsString:@"LikeButton"]
             || [name containsString:@"CommentButton"]
@@ -33,6 +43,17 @@ static BOOL xzInsideExcludedArea(UIView *view) {
             || [name containsString:@"BookmarkButton"]
             || [name containsString:@"CollectionButton"]
             || [name containsString:@"ShareButton"]) {
+            return YES;
+        }
+        if ([name containsString:@"FeedInteractionMainView"] || [name containsString:@"PlayInteractionView"]) {
+            insideFeedMain = YES;
+        }
+    }
+    // Geometric guard for the feed right-side icon rail (Like / Comment / Favorite / Share column).
+    if (insideFeedMain && view.window && view.bounds.size.width > 0 && view.bounds.size.width <= 76.0) {
+        CGSize ws = view.window.bounds.size;
+        CGRect inWin = [view convertRect:view.bounds toView:view.window];
+        if (ws.width >= 250.0 && CGRectGetMidX(inWin) > ws.width - 76.0 && inWin.origin.y > 110.0) {
             return YES;
         }
     }
@@ -59,20 +80,62 @@ static UIColor *xzCaptureOriginalColor(UIView *view, UIView *glass) {
         if (xzIsVisibleColor(lc)) return lc;
     }
 
-    // Check immediate full-size non-image/non-label backdrop subview.
+    Class glassEffectCls = NSClassFromString(@"UIGlassEffect");
     CGSize size = view.bounds.size;
+    // Check immediate full-size backdrop subview (including legacy UIBlurEffect pills & translucent dark views).
     for (UIView *sub in view.subviews) {
         if (sub == glass || sub.hidden || sub.alpha < 0.05) continue;
-        if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIImageView.class] || [sub isKindOfClass:UIControl.class]) {
+        if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIControl.class]) {
             continue;
         }
-        if (sub.bounds.size.width >= size.width * 0.85 && sub.bounds.size.height >= size.height * 0.75) {
+        if (sub.bounds.size.width >= size.width * 0.82 && sub.bounds.size.height >= size.height * 0.72) {
+            if ([sub isKindOfClass:UIVisualEffectView.class]) {
+                UIVisualEffectView *vev = (UIVisualEffectView *)sub;
+                if (vev.effect && (!glassEffectCls || ![vev.effect isKindOfClass:glassEffectCls])) {
+                    vev.effect = nil;
+                    vev.hidden = YES;
+                    return [UIColor colorWithWhite:1.0 alpha:0.15];
+                }
+                continue;
+            }
+            if ([sub isKindOfClass:UIImageView.class]) continue;
             if (xzIsVisibleColor(sub.backgroundColor)) {
                 UIColor *captured = sub.backgroundColor;
                 sub.backgroundColor = UIColor.clearColor;
                 sub.opaque = NO;
                 sub.layer.backgroundColor = UIColor.clearColor.CGColor;
                 return captured;
+            }
+            if (sub.layer.backgroundColor) {
+                UIColor *lc = [UIColor colorWithCGColor:sub.layer.backgroundColor];
+                if (xzIsVisibleColor(lc)) {
+                    sub.layer.backgroundColor = UIColor.clearColor.CGColor;
+                    return lc;
+                }
+            }
+        }
+    }
+
+    // Check immediate full-size CALayer / CAShapeLayer backdrop fills used by translucent TikTok tags & pills.
+    for (CALayer *subLayer in view.layer.sublayers) {
+        if (subLayer == glass.layer || subLayer.hidden || subLayer.opacity < 0.05f) continue;
+        if (subLayer.bounds.size.width >= size.width * 0.82 && subLayer.bounds.size.height >= size.height * 0.72) {
+            if (subLayer.backgroundColor) {
+                UIColor *lc = [UIColor colorWithCGColor:subLayer.backgroundColor];
+                if (xzIsVisibleColor(lc)) {
+                    subLayer.backgroundColor = UIColor.clearColor.CGColor;
+                    return lc;
+                }
+            }
+            if ([subLayer isKindOfClass:CAShapeLayer.class]) {
+                CAShapeLayer *shape = (CAShapeLayer *)subLayer;
+                if (shape.fillColor) {
+                    UIColor *fc = [UIColor colorWithCGColor:shape.fillColor];
+                    if (xzIsVisibleColor(fc)) {
+                        shape.fillColor = UIColor.clearColor.CGColor;
+                        return fc;
+                    }
+                }
             }
         }
     }
@@ -160,11 +223,11 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (!glass && (xzAlreadyNativeGlass(view) || xzHasAncestorGlass(view))) return;
 
     CGSize size = view.bounds.size;
-    if (size.width < 26 || size.height < 26) return;
+    if (size.width < 22 || size.height < 18) return;
     if (search) {
         if (size.height > 64) return;
     } else {
-        if (size.height > 60 || size.width > 340) return;
+        if (size.height > 64 || size.width > 412) return;
     }
 
     UIColor *origColor = xzCaptureOriginalColor(view, glass);
@@ -241,6 +304,20 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
         }
     }
     %orig;
+}
+%end
+
+// Non-UIButton UIControl pills/chips across TikTok (translucent tags, filter pills, interactive badges)
+%hook UIControl
+- (void)layoutSubviews {
+    %orig;
+    if ([self isKindOfClass:UIButton.class] || [self isKindOfClass:UITextField.class] || [self isKindOfClass:UISwitch.class] || [self isKindOfClass:UISegmentedControl.class]) {
+        return;
+    }
+    UIView *v = (UIView *)self;
+    if (v.layer.cornerRadius >= 4.0 || v.clipsToBounds) {
+        xzApplyChromeGlass(v, NO, NO);
+    }
 }
 %end
 
@@ -534,44 +611,49 @@ static void xzGlassInputPillsSoon(UIView *view) {
 %end
 %end
 
-// Force pure see-through Liquid Glass on known exact input pill classes
-// (TikTokCommentImpl.TextBgView and AWEIMChatRoomBlurrableBackgroundView),
-// even when their backgroundColor alpha is 0.00!
+// Force pure see-through Liquid Glass on known exact input pill classes:
+//   1. TTKCommentPanelFakeInputBarView._textBgView (the pre-tap collapsed comment bar!)
+//   2. _TtC17TikTokCommentImpl10TextBgView (the active/post-tap comment bar!)
+//   3. AWEIMChatRoomBlurrableBackgroundView (the DM / Messages chat input bar!)
 static void xzForceGlassPill(UIView *view) {
-    if (!view || !view.window || view.hidden || view.alpha < 0.05) return;
+    if (!view || view.hidden || view.alpha < 0.05) return;
     if (xzInsideExcludedArea(view)) return;
     UIVisualEffectView *glass = objc_getAssociatedObject(view, kXZChromeGlassKey);
     if (!XZPref(XZKeyGlass)) {
         if (glass) glass.hidden = YES;
         return;
     }
-    CGSize size = view.bounds.size;
-    if (size.width < 80.0 || size.height < 24.0 || size.height > 80.0) return;
 
     if (!glass) {
         glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
         glass.userInteractionEnabled = NO;
+        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         glass.contentView.backgroundColor = UIColor.clearColor;
         glass.layer.borderWidth = 0.5;
-        glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
         objc_setAssociatedObject(view, kXZChromeGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (glass.superview != view) [view insertSubview:glass atIndex:0];
     else if (view.subviews.firstObject != glass) [view sendSubviewToBack:glass];
 
     CGRect bounds = view.bounds;
-    NSValue *prev = objc_getAssociatedObject(view, kXZChromeFrameKey);
-    if (!prev || !CGRectEqualToRect(prev.CGRectValue, bounds)) {
+    if (bounds.size.width >= 40.0 && bounds.size.height >= 20.0 && bounds.size.height <= 84.0) {
+        NSValue *prev = objc_getAssociatedObject(view, kXZChromeFrameKey);
+        if (!prev || !CGRectEqualToRect(prev.CGRectValue, bounds)) {
+            glass.frame = bounds;
+            XZShapeGlass(glass, bounds.size.height * 0.5, YES);
+            objc_setAssociatedObject(view, kXZChromeFrameKey, [NSValue valueWithCGRect:bounds], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else {
         glass.frame = bounds;
-        XZShapeGlass(glass, bounds.size.height * 0.5, YES);
-        objc_setAssociatedObject(view, kXZChromeFrameKey, [NSValue valueWithCGRect:bounds], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     glass.hidden = NO;
     view.backgroundColor = UIColor.clearColor;
     view.layer.backgroundColor = UIColor.clearColor.CGColor;
     view.layer.borderWidth = 0;
     view.opaque = NO;
+    CGSize size = bounds.size;
     for (UIView *sub in view.subviews) {
         if (sub == glass || sub.hidden) continue;
         if ([sub isKindOfClass:UIVisualEffectView.class]) {
@@ -580,7 +662,7 @@ static void xzForceGlassPill(UIView *view) {
         } else if (![sub isKindOfClass:UILabel.class] && ![sub isKindOfClass:UIImageView.class]
                    && ![sub isKindOfClass:UIControl.class] && ![sub isKindOfClass:UITextView.class]
                    && ![sub isKindOfClass:UITextField.class]
-                   && sub.bounds.size.width >= size.width * 0.85 && sub.bounds.size.height >= size.height * 0.75) {
+                   && size.width > 0 && sub.bounds.size.width >= size.width * 0.85 && sub.bounds.size.height >= size.height * 0.75) {
             sub.backgroundColor = UIColor.clearColor;
             sub.layer.backgroundColor = UIColor.clearColor.CGColor;
             sub.opaque = NO;
@@ -589,6 +671,130 @@ static void xzForceGlassPill(UIView *view) {
 }
 
 static BOOL gLoggedCommentBg;
+static BOOL gLoggedFakeCommentBg;
+
+static void xzGlassFakeCommentBar(id fakeBarObj) {
+    if (!fakeBarObj || !XZPref(XZKeyGlass)) return;
+    UIView *fakeBar = [fakeBarObj isKindOfClass:UIView.class] ? (UIView *)fakeBarObj : nil;
+    UIView *textBg = xzSafeIvarView(fakeBarObj, @"_textBgView");
+    SEL textBgSel = NSSelectorFromString(@"textBgView");
+    if (!textBg && textBgSel && [fakeBarObj respondsToSelector:textBgSel]) {
+        @try {
+            id v = ((id (*)(id, SEL))objc_msgSend)(fakeBarObj, textBgSel);
+            if ([v isKindOfClass:UIView.class]) textBg = (UIView *)v;
+        } @catch (__unused NSException *ex) {
+        }
+    }
+    if (textBg) {
+        xzForceGlassPill(textBg);
+        if (!gLoggedFakeCommentBg && textBg.bounds.size.width > 50.0) {
+            gLoggedFakeCommentBg = YES;
+            XZLog(@"forced glass on FakeInputBar textBgView %.0fx%.0f", textBg.bounds.size.width, textBg.bounds.size.height);
+        }
+        __weak UIView *weakFake = fakeBar;
+        __weak UIView *weakBg = textBg;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIView *fb = weakFake;
+            UIView *tb = weakBg;
+            if (fb) [fb layoutIfNeeded];
+            if (tb) {
+                xzForceGlassPill(tb);
+                if (!gLoggedFakeCommentBg && tb.bounds.size.width > 50.0) {
+                    gLoggedFakeCommentBg = YES;
+                    XZLog(@"forced glass on FakeInputBar textBgView %.0fx%.0f", tb.bounds.size.width, tb.bounds.size.height);
+                }
+            }
+        });
+    } else if (fakeBar) {
+        xzGlassInputPillsSoon(fakeBar);
+    }
+}
+
+// Direct hook on TTKCommentPanelFakeInputBarView — the collapsed comment bar shown BEFORE tapping to type!
+%group XZFakeCommentInputBar
+%hook TTKCommentPanelFakeInputBarView
+- (void)p_setupUI {
+    %orig;
+    xzGlassFakeCommentBar(self);
+}
+- (void)updateWithConfig:(id)config {
+    %orig;
+    xzGlassFakeCommentBar(self);
+}
+- (void)didMoveToWindow {
+    %orig;
+    xzGlassFakeCommentBar(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    xzGlassFakeCommentBar(self);
+}
+%end
+%end
+
+%group XZCommentInputComponent
+%hook TTKCommentInputViewComponent
+- (void)containerViewDidLoad {
+    %orig;
+    xzGlassFakeCommentBar(xzSafeIvarView(self, @"_fakeInputBarView"));
+}
+- (void)containerViewWillAppear {
+    %orig;
+    xzGlassFakeCommentBar(xzSafeIvarView(self, @"_fakeInputBarView"));
+}
+- (void)containerViewDidAppear {
+    %orig;
+    xzGlassFakeCommentBar(xzSafeIvarView(self, @"_fakeInputBarView"));
+}
+- (void)containerViewDidLayoutSubviews {
+    %orig;
+    xzGlassFakeCommentBar(xzSafeIvarView(self, @"_fakeInputBarView"));
+}
+- (void)configCommentInputView {
+    %orig;
+    xzGlassFakeCommentBar(xzSafeIvarView(self, @"_fakeInputBarView"));
+}
+%end
+%end
+
+// Feed translucent pills, anchor tags, bottom banners, and standard buttons discovered in MusicallyCore 48.3.0
+%group XZAnchorCarousel
+%hook TTKAnchorCarouselView
+- (void)layoutSubviews {
+    %orig;
+    UIView *container = xzSafeIvarView(self, @"_containerView");
+    if (container && container.bounds.size.width >= 22.0) {
+        xzApplyChromeGlass(container, NO, NO);
+    } else {
+        xzApplyChromeGlass((UIView *)self, NO, NO);
+    }
+}
+%end
+%end
+
+%group XZFeedAnchorCustom
+%hook TTKFeedAnchorCommonTemplateCustomView
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
+%group XZFeedBottomTag
+%hook TTKFeedBottomTagView
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
+%group XZFeedBottomBarContainer
+%hook TTKFeedBottomBarContainerView
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+%end
+%end
+
+%group XZFeedStdButtonContainer
+%hook TTKFeedStandardButtonContainer
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
 
 // Direct hook on TikTokCommentImpl.TextBgView (verified 404x40 in Debug Log!).
 %group XZCommentTextBg
@@ -797,6 +1003,13 @@ static void xzForceCommentTextBgRecursive(UIView *node, NSInteger depth) {
     if (NSClassFromString(@"TTKCapCutEntranceButton")) %init(XZCapCutEnt);
     if (NSClassFromString(@"TTKAutoCutEntranceButton")) %init(XZAutoCutEnt);
     if (NSClassFromString(@"AWEFeedTikBotButton")) %init(XZTacoBot);
+    if (NSClassFromString(@"TTKCommentPanelFakeInputBarView")) %init(XZFakeCommentInputBar);
+    if (NSClassFromString(@"TTKCommentInputViewComponent")) %init(XZCommentInputComponent);
+    if (NSClassFromString(@"TTKAnchorCarouselView")) %init(XZAnchorCarousel);
+    if (NSClassFromString(@"TTKFeedAnchorCommonTemplateCustomView")) %init(XZFeedAnchorCustom);
+    if (NSClassFromString(@"TTKFeedBottomTagView")) %init(XZFeedBottomTag);
+    if (NSClassFromString(@"TTKFeedBottomBarContainerView")) %init(XZFeedBottomBarContainer);
+    if (NSClassFromString(@"TTKFeedStandardButtonContainer")) %init(XZFeedStdButtonContainer);
     if (objc_getClass("_TtC17TikTokCommentImpl10TextBgView")) %init(XZCommentTextBg);
     if (NSClassFromString(@"AWEIMChatRoomBlurrableBackgroundView")) %init(XZIMBlurBg);
     if (NSClassFromString(@"TTKCommentInputViewController")) %init(XZCommentInputViewCtrl);

@@ -261,26 +261,33 @@ static CGRect xzOwnerCapsuleForButton(UIView *bar, UIView *btn) {
     return (fabs(bx - CGRectGetMidX(left.frame)) <= fabs(bx - CGRectGetMidX(right.frame))) ? left.frame : right.frame;
 }
 
+static void xzSymmetricPillGeometry(CGRect owner, CGFloat desiredX, CGFloat *outCenterX, CGFloat *outWidth) {
+    CGFloat pad = 4.0;
+    CGFloat minHalfW = 22.0;
+    CGFloat maxCapHalf = MAX(minHalfW, (owner.size.width * 0.25) - 3.0);
+    CGFloat baseHalfW = MIN(37.0, maxCapHalf);
+    CGFloat lo = CGRectGetMinX(owner) + pad + minHalfW;
+    CGFloat hi = CGRectGetMaxX(owner) - pad - minHalfW;
+    CGFloat cx = (hi >= lo) ? MIN(hi, MAX(lo, desiredX)) : CGRectGetMidX(owner);
+    CGFloat availL = cx - (CGRectGetMinX(owner) + pad);
+    CGFloat availR = (CGRectGetMaxX(owner) - pad) - cx;
+    // Match both sides of the pill around the icon/finger so when near an end,
+    // the inner side shrinks to match the outer side instead of sticking out lopsided.
+    CGFloat halfW = MAX(minHalfW, MIN(baseHalfW, MIN(availL, availR)));
+    if (outCenterX) *outCenterX = cx;
+    if (outWidth) *outWidth = halfW * 2.0;
+}
+
 static void xzPlacePillAtButton(UIView *bar, UIView *pill, UIView *btn, BOOL animated) {
     if (!bar || !pill || !btn || xzIsPlusButton(btn)) return;
     NSNumber *mid = objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey);
-    UIVisualEffectView *left = objc_getAssociatedObject(bar, kXZLeftGlassKey);
-    UIVisualEffectView *right = objc_getAssociatedObject(bar, kXZRightGlassKey);
     CGRect owner = xzOwnerCapsuleForButton(bar, btn);
     CGFloat targetY = mid ? mid.doubleValue : CGRectGetMidY(owner);
     CGRect bf = [btn convertRect:btn.bounds toView:bar];
     CGFloat pillH = 44.0;
-    // Uniform pill width derived from the smaller of Left/Right capsules so both ends match identically!
-    CGFloat refCapW = (left && right && !right.hidden)
-        ? MIN(left.frame.size.width, right.frame.size.width)
-        : (owner.size.width * 0.5);
-    CGFloat uniformW = (left && right && !right.hidden)
-        ? (refCapW * 0.5 - 6.0)
-        : (owner.size.width * 0.25 - 6.0);
-    CGFloat pillW = MAX(52.0, MIN(uniformW, 82.0));
-    CGFloat minX = CGRectGetMinX(owner) + 4.0 + pillW * 0.5;
-    CGFloat maxX = CGRectGetMaxX(owner) - 4.0 - pillW * 0.5;
-    CGFloat targetX = MIN(maxX, MAX(minX, CGRectGetMidX(bf)));
+    CGFloat targetX = CGRectGetMidX(bf);
+    CGFloat pillW = 72.0;
+    xzSymmetricPillGeometry(owner, CGRectGetMidX(bf), &targetX, &pillW);
     void (^apply)(void) = ^{
         pill.alpha = 1.0;
         pill.transform = CGAffineTransformIdentity;
@@ -415,7 +422,7 @@ static void xzUpdateTabBarGlass(UIView *bar) {
         }
 
         BOOL isSplit = [XZStringPref(XZKeyTabBarStyle) isEqualToString:@"split"];
-        CGFloat margin = 12.0;
+        CGFloat margin = 8.0;
         CGFloat gap = 10.0;
         CGFloat plusSize = capsuleHeight; // 52x52 circle
         CGFloat centerMidX = size.width * 0.5;
@@ -521,14 +528,19 @@ static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
     if (navButtons.count == 0) return;
 
     CGPoint loc = [pan locationInView:bar];
-    CGFloat minX = left.frame.origin.x + 4.0 + pill.bounds.size.width * 0.5;
-    CGFloat maxX = CGRectGetMaxX((right && !right.hidden) ? right.frame : left.frame) - 4.0 - pill.bounds.size.width * 0.5;
-    CGFloat clampedX = MIN(maxX, MAX(minX, loc.x));
+    CGRect activeOwner = left.frame;
+    if (right && !right.hidden) {
+        activeOwner = (loc.x >= CGRectGetMidX(bar.bounds)) ? right.frame : left.frame;
+    }
+    CGFloat pillH = 44.0;
+    CGFloat clampedX = loc.x;
+    CGFloat dragPillW = 72.0;
+    xzSymmetricPillGeometry(activeOwner, loc.x, &clampedX, &dragPillW);
     NSNumber *mid = objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey);
     CGFloat midY = mid ? mid.doubleValue : CGRectGetMidY(left.frame);
 
     // Hide/fade the pill while dragging over the center Upload circle so it never sits on top of '+'.
-    BOOL overMiddle = (plus && !plus.hidden && CGRectContainsPoint(CGRectInset(plus.frame, -4.0, -8.0), CGPointMake(clampedX, midY)));
+    BOOL overMiddle = (plus && !plus.hidden && CGRectContainsPoint(CGRectInset(plus.frame, -6.0, -8.0), CGPointMake(loc.x, midY)));
     CGFloat dragAlpha = overMiddle ? 0.0 : 1.0;
 
     UISelectionFeedbackGenerator *haptic = objc_getAssociatedObject(bar, kXZTabBarHapticKey);
@@ -541,7 +553,7 @@ static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
     CGFloat bestDist = CGFLOAT_MAX;
     for (NSUInteger i = 0; i < navButtons.count; i++) {
         CGFloat bx = CGRectGetMidX([navButtons[i] convertRect:navButtons[i].bounds toView:bar]);
-        CGFloat d = fabs(bx - clampedX);
+        CGFloat d = fabs(bx - loc.x);
         if (d < bestDist) {
             bestDist = d;
             nearestIdx = (NSInteger)i;
@@ -555,11 +567,15 @@ static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
         pill.hidden = NO;
         [UIView animateWithDuration:0.14 animations:^{
             pill.alpha = dragAlpha;
+            pill.bounds = CGRectMake(0, 0, dragPillW, pillH);
             pill.center = CGPointMake(clampedX, midY);
-            pill.transform = CGAffineTransformMakeScale(1.06, 1.06);
+            pill.layer.cornerRadius = pillH * 0.5;
+            pill.transform = CGAffineTransformMakeScale(1.05, 1.05);
         }];
     } else if (pan.state == UIGestureRecognizerStateChanged) {
+        pill.bounds = CGRectMake(0, 0, dragPillW, pillH);
         pill.center = CGPointMake(clampedX, midY);
+        pill.layer.cornerRadius = pillH * 0.5;
         if (fabs(pill.alpha - dragAlpha) > 0.05) {
             [UIView animateWithDuration:0.10 animations:^{ pill.alpha = dragAlpha; }];
         }

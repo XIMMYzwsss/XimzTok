@@ -107,6 +107,70 @@ static BOOL xzGlassOn(void) {
 %end
 %end
 
+%group XZBigCardLayoutGlass
+%hook TTKFeedUserRecommendCardLayout
+- (BOOL)liquidGlassEnabled { return xzGlassOn() ? YES : %orig; }
+%end
+%end
+
+%group XZRelationLabelGlass
+%hook TTKRelationLabel
+- (BOOL)disableLiquidGlass { return xzGlassOn() ? NO : %orig; }
+%end
+%end
+
+%group XZRefECBannerGlass
+%hook TTKReferralECommerceBannerView
+- (BOOL)isLiquidGlassEnabled { return xzGlassOn() ? YES : %orig; }
+%end
+%end
+
+%group XZRefVideoBannerGlass
+%hook TTKReferralFeedVideoBannerView
+- (BOOL)isLiquidGlassEnabled { return xzGlassOn() ? YES : %orig; }
+%end
+%end
+
+%group XZPhotoModeABGlass
+%hook TTKPhotoModeABTest
++ (BOOL)enablePhotomodeLiquidGlassAdaption { return xzGlassOn() ? YES : %orig; }
+%end
+%end
+
+%group XZTTKABTestGlass
+%hook TTKABTest
++ (BOOL)feedStandardButtonEnableLiquidGlass { return xzGlassOn() ? YES : %orig; }
++ (BOOL)ugFeedCardLiquidGlassEnable { return xzGlassOn() ? YES : %orig; }
++ (BOOL)enableBigCardLiquidGlass { return xzGlassOn() ? YES : %orig; }
++ (BOOL)studioMusicDetailBottomButtonLiquidGlass { return xzGlassOn() ? YES : %orig; }
++ (BOOL)studioTextEditorAdaptLiquidGlass { return xzGlassOn() ? YES : %orig; }
++ (BOOL)storyFixViewerListRelationButtonLiquidGlass { return xzGlassOn() ? YES : %orig; }
++ (BOOL)innerPushLiquidGlassEnableFlag { return xzGlassOn() ? YES : %orig; }
++ (BOOL)innerPushLiquidGlassEnable { return xzGlassOn() ? YES : %orig; }
++ (BOOL)innerPushLiquidGlassInteractiveEnableFlag { return xzGlassOn() ? YES : %orig; }
++ (BOOL)innerPushLiquidGlassInteractiveEnable { return xzGlassOn() ? YES : %orig; }
++ (BOOL)ecPdpStoreV2EnableLiquidGlass { return xzGlassOn() ? YES : %orig; }
++ (BOOL)ecMixMallLiquidGlassEnabled { return xzGlassOn() ? YES : %orig; }
+%end
+%end
+
+%group XZABTestCodeGenGlass
+%hook ABTestCodeGen
+- (BOOL)feedStandardButtonEnableLiquidGlass { return xzGlassOn() ? YES : %orig; }
+- (BOOL)ugFeedCardLiquidGlassEnable { return xzGlassOn() ? YES : %orig; }
+- (BOOL)enableBigCardLiquidGlass { return xzGlassOn() ? YES : %orig; }
+- (BOOL)studioMusicDetailBottomButtonLiquidGlass { return xzGlassOn() ? YES : %orig; }
+- (BOOL)studioTextEditorAdaptLiquidGlass { return xzGlassOn() ? YES : %orig; }
+- (BOOL)storyFixViewerListRelationButtonLiquidGlass { return xzGlassOn() ? YES : %orig; }
+- (BOOL)innerPushLiquidGlassEnableFlag { return xzGlassOn() ? YES : %orig; }
+- (BOOL)innerPushLiquidGlassEnable { return xzGlassOn() ? YES : %orig; }
+- (BOOL)innerPushLiquidGlassInteractiveEnableFlag { return xzGlassOn() ? YES : %orig; }
+- (BOOL)innerPushLiquidGlassInteractiveEnable { return xzGlassOn() ? YES : %orig; }
+- (BOOL)ecPdpStoreV2EnableLiquidGlass { return xzGlassOn() ? YES : %orig; }
+- (BOOL)ecMixMallLiquidGlassEnabled { return xzGlassOn() ? YES : %orig; }
+%end
+%end
+
 %ctor {
     int count = 0;
     if (objc_getClass("_TtC12TUXSwiftBase14TUXExperiments")) { %init(XZTUXExperiments); count++; }
@@ -123,5 +187,12 @@ static BOOL xzGlassOn(void) {
     if (NSClassFromString(@"TTKVisualSearchTagView")) { %init(XZVisualSearchTag); count++; }
     if (NSClassFromString(@"SearchVisualResultBubbleController")) { %init(XZSearchBubble); count++; }
     if (NSClassFromString(@"TTKFeedUserRecommendCardCollectionViewCell")) { %init(XZBigCardGlass); count++; }
+    if (NSClassFromString(@"TTKFeedUserRecommendCardLayout")) { %init(XZBigCardLayoutGlass); count++; }
+    if (NSClassFromString(@"TTKRelationLabel")) { %init(XZRelationLabelGlass); count++; }
+    if (NSClassFromString(@"TTKReferralECommerceBannerView")) { %init(XZRefECBannerGlass); count++; }
+    if (NSClassFromString(@"TTKReferralFeedVideoBannerView")) { %init(XZRefVideoBannerGlass); count++; }
+    if (NSClassFromString(@"TTKPhotoModeABTest")) { %init(XZPhotoModeABGlass); count++; }
+    if (NSClassFromString(@"TTKABTest")) { %init(XZTTKABTestGlass); count++; }
+    if (NSClassFromString(@"ABTestCodeGen")) { %init(XZABTestCodeGenGlass); count++; }
     XZLog(@"native liquid glass groups installed: %d", count);
 }
