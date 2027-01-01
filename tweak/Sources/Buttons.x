@@ -17,8 +17,8 @@ static BOOL xzInsideExcludedArea(UIView *view) {
         if ([name hasPrefix:@"XZ"]) return YES;
         if ([name isEqualToString:@"TTKTabBar"]
             || [name hasSuffix:@".TTKTabBar"]
-            || [name containsString:@"TabBarButton"]
-            || [name containsString:@"TabBarPlus"]) {
+            || [name localizedCaseInsensitiveContainsString:@"tabbarbutton"]
+            || [name localizedCaseInsensitiveContainsString:@"tabbarplus"]) {
             return YES;
         }
         // Never touch feed right-rail interaction buttons (like, comment, favorite/bookmark, share).
@@ -101,7 +101,7 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (search) {
         if (size.height > 64) return;
     } else {
-        if (size.height > 58 || size.width > 280) return;
+        if (size.height > 58 || size.width > 300) return;
     }
 
     if (!xzHasEligibleBackground(view, glass)) {
@@ -141,11 +141,21 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 
     NSString *clsName = NSStringFromClass(view.class);
     if (!gLoggedClasses) gLoggedClasses = [NSMutableSet set];
-    if (gLoggedClasses.count < 12 && ![gLoggedClasses containsObject:clsName]) {
+    if (gLoggedClasses.count < 16 && ![gLoggedClasses containsObject:clsName]) {
         [gLoggedClasses addObject:clsName];
         XZLog(@"glass button: %@ (%.0fx%.0f)", clsName, size.width, size.height);
     }
 }
+
+// Broad backgrounded-button coverage via UIButton base class.
+// Safe because xzHasEligibleBackground skips transparent icon buttons & saturated CTAs,
+// and xzInsideExcludedArea skips Like/Comment/Favorite/Share, tab bar, and XZ settings.
+%hook UIButton
+- (void)layoutSubviews {
+    %orig;
+    xzApplyChromeGlass((UIView *)self, NO, NO);
+}
+%end
 
 // Navigation & close/back/search circle buttons (only when they have a background)
 %group XZNavIcon
@@ -227,10 +237,15 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %end
 %end
 
-// Backgrounded pill/capsule/action buttons across TikTok.
-// Feed Like, Comment, Favorite/Bookmark, and Share buttons are strictly excluded.
+// TUX / TTK / AWE backgrounded pill, chip, capsule & action views
 %group XZTuxButton
 %hook TUXButton
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
+%group XZTuxButtonView
+%hook TUXButtonView
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
@@ -247,38 +262,32 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %end
 %end
 
+%group XZTuxCapsuleView
+%hook TUXCapsuleButtonView
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
 %group XZTuxStyled
 %hook TUXStyledButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
 
-%group XZAweUIButton
-%hook AWEUIButton
+%group XZTuxChip
+%hook TUXChip
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
 
-%group XZAweButton
-%hook AWEButton
+%group XZTuxChipCell
+%hook TUXChipCollectionCell
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
 
-%group XZAweCircledButton
-%hook AWECircledButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
-%end
-%end
-
-%group XZAweImageRightButton
-%hook AWEImageRightButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZAweSlidingTabButton
-%hook AWESlidingTabButton
+%group XZStudioTuxBtn
+%hook TTKStudioTUXButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
@@ -291,18 +300,6 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 
 %group XZNaviPill
 %hook TTKNaviPillButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZActionSheetBtn
-%hook AWEUserActionSheetButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZListCellAction
-%hook AWEUIListCellActionButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
@@ -362,6 +359,7 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %end
 
 %ctor {
+    %init;
     if (NSClassFromString(@"TUXNavBarIconButtonItemView")) %init(XZNavIcon);
     if (NSClassFromString(@"TUXNavBarCloseItemView")) %init(XZNavClose);
     if (NSClassFromString(@"TTKCustomBackButton")) %init(XZBackBtn);
@@ -376,18 +374,16 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (NSClassFromString(@"TTKCIShareMoreSearchBar")) %init(XZShareSearch);
     if (NSClassFromString(@"TTKSearchBarCapsuleView")) %init(XZSearchCapsule);
     if (NSClassFromString(@"TUXButton")) %init(XZTuxButton);
+    if (NSClassFromString(@"TUXButtonView")) %init(XZTuxButtonView);
     if (NSClassFromString(@"TUXSwiftButton")) %init(XZTuxSwiftButton);
     if (NSClassFromString(@"TUXSingleCapsuleButton")) %init(XZTuxCapsule);
+    if (NSClassFromString(@"TUXCapsuleButtonView")) %init(XZTuxCapsuleView);
     if (NSClassFromString(@"TUXStyledButton")) %init(XZTuxStyled);
-    if (NSClassFromString(@"AWEUIButton")) %init(XZAweUIButton);
-    if (NSClassFromString(@"AWEButton")) %init(XZAweButton);
-    if (NSClassFromString(@"AWECircledButton")) %init(XZAweCircledButton);
-    if (NSClassFromString(@"AWEImageRightButton")) %init(XZAweImageRightButton);
-    if (NSClassFromString(@"AWESlidingTabButton")) %init(XZAweSlidingTabButton);
+    if (NSClassFromString(@"TUXChip")) %init(XZTuxChip);
+    if (NSClassFromString(@"TUXChipCollectionCell")) %init(XZTuxChipCell);
+    if (NSClassFromString(@"TTKStudioTUXButton")) %init(XZStudioTuxBtn);
     if (NSClassFromString(@"TTKRelationButton")) %init(XZRelationButton);
     if (NSClassFromString(@"TTKNaviPillButton")) %init(XZNaviPill);
-    if (NSClassFromString(@"AWEUserActionSheetButton")) %init(XZActionSheetBtn);
-    if (NSClassFromString(@"AWEUIListCellActionButton")) %init(XZListCellAction);
     if (NSClassFromString(@"TTKDetailsActionButton")) %init(XZDetailsAction);
     if (NSClassFromString(@"TTKCommentSearchEntranceButton")) %init(XZCommentSearch);
     if (NSClassFromString(@"TTKCommentInteractionReplyButton")) %init(XZCommentReply);

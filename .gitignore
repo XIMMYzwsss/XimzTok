@@ -8,3 +8,6 @@ tweak/.theos/
 tweak/obj/
 tweak/packages/
 __pycache__/
+
+com.zhiliaoapp.musically_*/
+
