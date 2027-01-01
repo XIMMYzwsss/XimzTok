@@ -49,7 +49,7 @@ static BOOL xzAlreadyNativeGlass(UIView *view) {
 }
 
 static BOOL xzIsVisibleColor(UIColor *color) {
-    return color && CGColorGetAlpha(color.CGColor) >= 0.12;
+    return color && CGColorGetAlpha(color.CGColor) >= 0.05;
 }
 
 static UIColor *xzCaptureOriginalColor(UIView *view, UIView *glass) {
@@ -311,12 +311,13 @@ static UIView *xzSafeIvarView(id owner, NSString *key) {
 }
 
 // Find the single primary visible rounded pill inside an input bar container.
-// Stops immediately after applying glass once so no double stacked glass appears.
+// Searches up to depth 6 for deeply nested SwiftUI/component comment & DM bars,
+// and stops immediately after applying glass once so no double stacked glass appears.
 static BOOL xzGlassInputPills(UIView *root, NSInteger depth) {
-    if (!root || depth > 3 || !XZPref(XZKeyGlass)) return NO;
+    if (!root || depth > 6 || !XZPref(XZKeyGlass)) return NO;
     if (xzInsideExcludedArea(root) || xzHasAncestorGlass(root)) return NO;
     CGSize rs = root.bounds.size;
-    if (depth > 0 && rs.width >= 100.0 && rs.height >= 28.0 && rs.height <= 56.0) {
+    if (depth > 0 && rs.width >= 100.0 && rs.height >= 26.0 && rs.height <= 64.0) {
         UIColor *bg = xzCaptureOriginalColor(root, objc_getAssociatedObject(root, kXZChromeGlassKey));
         if (xzIsVisibleColor(bg)) {
             xzApplyChromeGlass(root, NO, YES);

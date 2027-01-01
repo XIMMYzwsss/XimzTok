@@ -7,37 +7,20 @@
 #import "XZPrefs.h"
 #import "XZLog.h"
 
-static const void *kXZTabBarGlassKey = &kXZTabBarGlassKey;
+static const void *kXZLeftGlassKey = &kXZLeftGlassKey;
+static const void *kXZPlusGlassKey = &kXZPlusGlassKey;
+static const void *kXZRightGlassKey = &kXZRightGlassKey;
 static const void *kXZTabBarPillKey = &kXZTabBarPillKey;
 static const void *kXZTabBarPanKey = &kXZTabBarPanKey;
-static const void *kXZTabBarSizeKey = &kXZTabBarSizeKey;
+static const void *kXZTabBarPanDelegateKey = &kXZTabBarPanDelegateKey;
 static const void *kXZTabBarTargetMidYKey = &kXZTabBarTargetMidYKey;
-static const void *kXZTabBarSelectedIdxKey = &kXZTabBarSelectedIdxKey;
+static const void *kXZTabBarSelectedBtnKey = &kXZTabBarSelectedBtnKey;
 static const void *kXZTabBarDraggingKey = &kXZTabBarDraggingKey;
 static const void *kXZTabBarHapticKey = &kXZTabBarHapticKey;
 static const void *kXZTabBarHoverIdxKey = &kXZTabBarHoverIdxKey;
+static const void *kXZTabBarLastFramesKey = &kXZTabBarLastFramesKey;
 static BOOL gLoggedRealBar;
 static BOOL gUpdatingTabBar;
-
-@interface XZTabBarPanDelegate : NSObject <UIGestureRecognizerDelegate>
-@property (nonatomic, weak) UIView *bar;
-@end
-
-@implementation XZTabBarPanDelegate
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
-    return YES;
-}
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
-    UIView *bar = self.bar;
-    if (!bar) return NO;
-    UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
-    if (!glass || glass.hidden) return NO;
-    CGPoint pt = [touch locationInView:bar];
-    return CGRectContainsPoint(CGRectInset(glass.frame, -4.0, -8.0), pt);
-}
-@end
-
-static const void *kXZTabBarPanDelegateKey = &kXZTabBarPanDelegateKey;
 
 static BOOL xzIsFakeTabBar(UIView *bar) {
     if (!bar) return NO;
@@ -49,6 +32,13 @@ static BOOL xzIsRealTabBar(UIView *view) {
     if (!view) return NO;
     NSString *name = NSStringFromClass(view.class);
     return [name isEqualToString:@"TTKTabBar"] || [name hasSuffix:@".TTKTabBar"];
+}
+
+static BOOL xzIsPlusButton(UIView *view) {
+    if (!view) return NO;
+    NSString *name = NSStringFromClass(view.class);
+    return [name localizedCaseInsensitiveContainsString:@"tabbarplus"]
+        || [name isEqualToString:@"AWETabBarPlusButton"];
 }
 
 static BOOL xzIsTabButtonName(NSString *name) {
@@ -72,6 +62,14 @@ static BOOL xzIsTabButton(UIView *view, UIView *bar) {
     return NO;
 }
 
+static BOOL xzIsOwnChrome(UIView *bar, UIView *v) {
+    if (!v || !bar) return NO;
+    return v == objc_getAssociatedObject(bar, kXZLeftGlassKey)
+        || v == objc_getAssociatedObject(bar, kXZPlusGlassKey)
+        || v == objc_getAssociatedObject(bar, kXZRightGlassKey)
+        || v == objc_getAssociatedObject(bar, kXZTabBarPillKey);
+}
+
 static BOOL xzIsGlassOrChromeClass(NSString *name) {
     return [name containsString:@"TabBarBackground"]
         || [name containsString:@"TabBarBlur"]
@@ -81,10 +79,10 @@ static BOOL xzIsGlassOrChromeClass(NSString *name) {
         || [name containsString:@"_UITabBarPlatter"];
 }
 
-static void xzHideChromeRecursive(UIView *node, UIView *bar, UIView *glass, UIView *pill) {
-    if (!node || node == glass || node == pill) return;
+static void xzHideChromeRecursive(UIView *node, UIView *bar) {
+    if (!node || xzIsOwnChrome(bar, node)) return;
     for (UIView *sub in node.subviews) {
-        if (sub == glass || sub == pill || xzIsTabButton(sub, bar)) continue;
+        if (xzIsOwnChrome(bar, sub) || xzIsTabButton(sub, bar)) continue;
         NSString *name = NSStringFromClass(sub.class);
         if ([name hasPrefix:@"XZ"]) continue;
 
@@ -111,16 +109,16 @@ static void xzHideChromeRecursive(UIView *node, UIView *bar, UIView *glass, UIVi
             sub.opaque = NO;
             sub.layer.backgroundColor = UIColor.clearColor.CGColor;
         }
-        xzHideChromeRecursive(sub, bar, glass, pill);
+        xzHideChromeRecursive(sub, bar);
     }
 }
 
-static void xzHideSiblingGlass(UIView *bar, UIView *glass, UIView *pill) {
+static void xzHideSiblingGlass(UIView *bar) {
     UIView *parent = bar.superview;
     if (!parent) return;
     CGRect barFrame = bar.frame;
     for (UIView *sibling in parent.subviews) {
-        if (sibling == bar || sibling == glass || sibling == pill) continue;
+        if (sibling == bar || xzIsOwnChrome(bar, sibling)) continue;
         NSString *name = NSStringFromClass(sibling.class);
         if ([name hasPrefix:@"XZ"]) continue;
         BOOL glassLike = [sibling isKindOfClass:UIVisualEffectView.class]
@@ -136,19 +134,19 @@ static void xzHideSiblingGlass(UIView *bar, UIView *glass, UIView *pill) {
     }
 }
 
-static void xzCollectButtonsFromHierarchy(UIView *node, UIView *bar, UIView *glass, UIView *pill, NSMutableArray<UIView *> *out) {
-    if (!node || node == glass || node == pill) return;
+static void xzCollectButtonsFromHierarchy(UIView *node, UIView *bar, NSMutableArray<UIView *> *out) {
+    if (!node || xzIsOwnChrome(bar, node)) return;
     for (UIView *sub in node.subviews) {
-        if (sub == glass || sub == pill) continue;
+        if (xzIsOwnChrome(bar, sub)) continue;
         if (xzIsTabButton(sub, bar)) {
             if (![out containsObject:sub]) [out addObject:sub];
             continue;
         }
-        xzCollectButtonsFromHierarchy(sub, bar, glass, pill, out);
+        xzCollectButtonsFromHierarchy(sub, bar, out);
     }
 }
 
-static NSArray<UIView *> *xzRealTabButtons(UIView *bar, UIView *glass, UIView *pill) {
+static NSArray<UIView *> *xzRealTabButtons(UIView *bar) {
     NSMutableArray<UIView *> *result = [NSMutableArray array];
     SEL buttonsSel = @selector(buttons);
     if ([bar respondsToSelector:buttonsSel]) {
@@ -158,7 +156,7 @@ static NSArray<UIView *> *xzRealTabButtons(UIView *bar, UIView *glass, UIView *p
                 for (id item in (NSArray *)obj) {
                     if ([item isKindOfClass:UIView.class]) {
                         UIView *v = (UIView *)item;
-                        if (v != glass && v != pill && ![result containsObject:v]) {
+                        if (!xzIsOwnChrome(bar, v) && ![result containsObject:v]) {
                             [result addObject:v];
                         }
                     }
@@ -168,7 +166,7 @@ static NSArray<UIView *> *xzRealTabButtons(UIView *bar, UIView *glass, UIView *p
             XZError(@"TTKTabBar.buttons threw: %@", ex.reason ?: ex.name);
         }
     }
-    xzCollectButtonsFromHierarchy(bar, bar, glass, pill, result);
+    xzCollectButtonsFromHierarchy(bar, bar, result);
     [result sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
         CGFloat ax = CGRectGetMidX([a convertRect:a.bounds toView:bar]);
         CGFloat bx = CGRectGetMidX([b convertRect:b.bounds toView:bar]);
@@ -179,6 +177,14 @@ static NSArray<UIView *> *xzRealTabButtons(UIView *bar, UIView *glass, UIView *p
     return result;
 }
 
+static NSArray<UIView *> *xzNavButtonsOnly(NSArray<UIView *> *all) {
+    NSMutableArray<UIView *> *nav = [NSMutableArray arrayWithCapacity:all.count];
+    for (UIView *b in all) {
+        if (!xzIsPlusButton(b)) [nav addObject:b];
+    }
+    return nav;
+}
+
 static UIView *xzOwningRealBar(UIView *btn) {
     for (UIView *walk = btn.superview; walk; walk = walk.superview) {
         if (xzIsRealTabBar(walk)) return walk;
@@ -187,8 +193,7 @@ static UIView *xzOwningRealBar(UIView *btn) {
 }
 
 static CGFloat xzTargetCenterYInSuperview(UIView *btn, UIView *bar, CGFloat glassMidY) {
-    CGPoint targetInSuper = [bar convertPoint:CGPointMake(0, glassMidY) toView:btn.superview];
-    return targetInSuper.y;
+    return [bar convertPoint:CGPointMake(0, glassMidY) toView:btn.superview].y;
 }
 
 static void xzCenterSingleButton(UIView *btn, UIView *bar, CGFloat glassMidY) {
@@ -216,18 +221,35 @@ static void xzCenterButtonFromSelf(UIView *btn) {
     }
 }
 
+static UIVisualEffectView *xzMakeGlassPane(UIView *bar, const void *key, BOOL isPill) {
+    UIVisualEffectView *pane = objc_getAssociatedObject(bar, key);
+    if (!pane) {
+        UIVisualEffect *effect = XZGlassEffect();
+        pane = [[UIVisualEffectView alloc] initWithEffect:effect];
+        pane.userInteractionEnabled = NO;
+        pane.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        if (isPill) {
+            pane.contentView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+            pane.layer.borderWidth = 0.6;
+            pane.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        } else {
+            pane.contentView.backgroundColor = UIColor.clearColor;
+            pane.layer.borderWidth = 0.5;
+            pane.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+        }
+        objc_setAssociatedObject(bar, key, pane, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return pane;
+}
+
 static void xzPlacePillAtButton(UIView *bar, UIView *pill, UIView *btn, BOOL animated) {
-    if (!bar || !pill || !btn) return;
-    UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
-    if (!glass || glass.hidden) return;
-    CGRect glassFrame = glass.frame;
+    if (!bar || !pill || !btn || xzIsPlusButton(btn)) return;
+    NSNumber *mid = objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey);
+    CGFloat targetY = mid ? mid.doubleValue : 36.5;
     CGRect bf = [btn convertRect:btn.bounds toView:bar];
-    CGFloat pillH = MAX(38.0, glassFrame.size.height - 8.0);
-    CGFloat pillW = MIN(MAX(58.0, bf.size.width - 8.0), glassFrame.size.width * 0.35);
-    CGFloat minX = glassFrame.origin.x + 4.0 + pillW * 0.5;
-    CGFloat maxX = CGRectGetMaxX(glassFrame) - 4.0 - pillW * 0.5;
-    CGFloat targetX = MIN(maxX, MAX(minX, CGRectGetMidX(bf)));
-    CGFloat targetY = CGRectGetMidY(glassFrame);
+    CGFloat pillH = 44.0;
+    CGFloat pillW = MIN(MAX(62.0, bf.size.width - 8.0), 86.0);
+    CGFloat targetX = CGRectGetMidX(bf);
     void (^apply)(void) = ^{
         pill.transform = CGAffineTransformIdentity;
         pill.bounds = CGRectMake(0, 0, pillW, pillH);
@@ -235,10 +257,10 @@ static void xzPlacePillAtButton(UIView *bar, UIView *pill, UIView *btn, BOOL ani
         XZShapeGlass(pill, pillH * 0.5, YES);
     };
     if (animated) {
-        [UIView animateWithDuration:0.26
+        [UIView animateWithDuration:0.28
                               delay:0
-             usingSpringWithDamping:0.80
-              initialSpringVelocity:0.35
+             usingSpringWithDamping:0.78
+              initialSpringVelocity:0.40
                             options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:apply
                          completion:nil];
@@ -247,48 +269,77 @@ static void xzPlacePillAtButton(UIView *bar, UIView *pill, UIView *btn, BOOL ani
     }
 }
 
-static NSInteger xzDetectSelectedIndex(NSArray<UIView *> *buttons) {
-    for (NSUInteger i = 0; i < buttons.count; i++) {
-        UIView *b = buttons[i];
-        if ([b respondsToSelector:@selector(currentStatus)]) {
-            NSInteger st = ((NSInteger (*)(id, SEL))objc_msgSend)(b, @selector(currentStatus));
-            if (st == 1) return (NSInteger)i;
-        } else if ([b respondsToSelector:@selector(status)]) {
-            NSInteger st = ((NSInteger (*)(id, SEL))objc_msgSend)(b, @selector(status));
-            if (st == 1) return (NSInteger)i;
-        }
+static void xzRecordSelectedButton(UIView *btn, BOOL animated) {
+    if (!btn || xzIsPlusButton(btn)) return;
+    UIView *bar = xzOwningRealBar(btn);
+    if (!bar) return;
+    objc_setAssociatedObject(bar, kXZTabBarSelectedBtnKey, btn, OBJC_ASSOCIATION_ASSIGN);
+    UIVisualEffectView *pill = objc_getAssociatedObject(bar, kXZTabBarPillKey);
+    BOOL isDragging = [objc_getAssociatedObject(bar, kXZTabBarDraggingKey) boolValue];
+    if (pill && !isDragging && XZPref(XZKeyGlass)) {
+        pill.hidden = NO;
+        xzPlacePillAtButton(bar, pill, btn, animated);
     }
-    return NSNotFound;
 }
 
 static void xzActivateTabButton(UIView *btn) {
     if (!btn) return;
-    SEL tapSel = @selector(onTouchUpInside:);
-    SEL tapSenderSel = @selector(onTapWithSender:);
-    SEL plusClickSel = @selector(buttonClicked);
-    if ([btn respondsToSelector:plusClickSel]) {
-        ((void (*)(id, SEL))objc_msgSend)(btn, plusClickSel);
+    // Try TikTok's real single-tap handler first (verified in MusicallyCore 48.3.0).
+    if ([btn respondsToSelector:@selector(onTapWithSender:)]) {
+        UIGestureRecognizer *tap = nil;
+        for (UIGestureRecognizer *g in btn.gestureRecognizers) {
+            if ([g isKindOfClass:UITapGestureRecognizer.class] && ((UITapGestureRecognizer *)g).numberOfTapsRequired == 1) {
+                tap = g;
+                break;
+            }
+        }
+        ((void (*)(id, SEL, id))objc_msgSend)(btn, @selector(onTapWithSender:), tap);
+    } else if ([btn respondsToSelector:@selector(buttonClicked)]) {
+        ((void (*)(id, SEL))objc_msgSend)(btn, @selector(buttonClicked));
     } else if ([btn isKindOfClass:UIControl.class]) {
         [(UIControl *)btn sendActionsForControlEvents:UIControlEventTouchUpInside];
-    } else if ([btn respondsToSelector:tapSel]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(btn, tapSel, btn);
-    } else if ([btn respondsToSelector:tapSenderSel]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(btn, tapSenderSel, nil);
+    } else if ([btn respondsToSelector:@selector(onTouchUpInside:)]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(btn, @selector(onTouchUpInside:), btn);
     }
 }
+
+@interface XZTabBarPanDelegate : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIView *bar;
+@end
+
+@implementation XZTabBarPanDelegate
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    UIView *bar = self.bar;
+    if (!bar) return NO;
+    UIVisualEffectView *left = objc_getAssociatedObject(bar, kXZLeftGlassKey);
+    UIVisualEffectView *right = objc_getAssociatedObject(bar, kXZRightGlassKey);
+    if (!left || left.hidden) return NO;
+    CGPoint pt = [touch locationInView:bar];
+    CGRect span = left.frame;
+    if (right && !right.hidden) span = CGRectUnion(span, right.frame);
+    return CGRectContainsPoint(CGRectInset(span, -4.0, -8.0), pt);
+}
+@end
 
 static void xzUpdateTabBarGlass(UIView *bar) {
     if (gUpdatingTabBar || !bar || !bar.window || bar.hidden || bar.alpha < 0.05) return;
     if (xzIsFakeTabBar(bar)) return;
     gUpdatingTabBar = YES;
     @try {
-        UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
-        UIVisualEffectView *pill = objc_getAssociatedObject(bar, kXZTabBarPillKey);
-        NSArray<UIView *> *buttons = xzRealTabButtons(bar, glass, pill);
+        UIVisualEffectView *leftGlass = xzMakeGlassPane(bar, kXZLeftGlassKey, NO);
+        UIVisualEffectView *plusGlass = xzMakeGlassPane(bar, kXZPlusGlassKey, NO);
+        UIVisualEffectView *rightGlass = xzMakeGlassPane(bar, kXZRightGlassKey, NO);
+        UIVisualEffectView *pill = xzMakeGlassPane(bar, kXZTabBarPillKey, YES);
 
+        NSArray<UIView *> *buttons = xzRealTabButtons(bar);
         if (!XZPref(XZKeyGlass)) {
-            if (glass) glass.hidden = YES;
-            if (pill) pill.hidden = YES;
+            leftGlass.hidden = YES;
+            plusGlass.hidden = YES;
+            rightGlass.hidden = YES;
+            pill.hidden = YES;
             return;
         }
 
@@ -300,72 +351,67 @@ static void xzUpdateTabBarGlass(UIView *bar) {
         bar.opaque = NO;
         bar.layer.backgroundColor = UIColor.clearColor.CGColor;
 
-        if (!glass) {
-            glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
-            glass.userInteractionEnabled = NO;
-            glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-            glass.layer.borderWidth = 0.5;
-            glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
-            objc_setAssociatedObject(bar, kXZTabBarGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        xzHideChromeRecursive(bar, bar);
+        xzHideSiblingGlass(bar);
+
+        // Keep glass panes at the back, selection pill right above them, buttons on top.
+        for (UIView *pane in @[leftGlass, plusGlass, rightGlass]) {
+            if (pane.superview != bar) [bar insertSubview:pane atIndex:0];
+            else [bar sendSubviewToBack:pane];
         }
+        if (pill.superview != bar) [bar insertSubview:pill aboveSubview:rightGlass];
+        else [bar insertSubview:pill aboveSubview:leftGlass];
 
-        if (!pill) {
-            UIVisualEffect *pillEffect = XZGlassEffect();
-            if ([pillEffect respondsToSelector:@selector(setInteractive:)]) {
-                ((void (*)(id, SEL, BOOL))objc_msgSend)(pillEffect, @selector(setInteractive:), YES);
-            }
-            pill = [[UIVisualEffectView alloc] initWithEffect:pillEffect];
-            pill.userInteractionEnabled = NO;
-            pill.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-            pill.contentView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
-            pill.layer.borderWidth = 0.5;
-            pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
-            objc_setAssociatedObject(bar, kXZTabBarPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-
-        xzHideChromeRecursive(bar, bar, glass, pill);
-        xzHideSiblingGlass(bar, glass, pill);
-
-        if (glass.superview != bar) [bar insertSubview:glass atIndex:0];
-        else if (bar.subviews.firstObject != glass) [bar sendSubviewToBack:glass];
-
-        if (pill.superview != bar) [bar insertSubview:pill aboveSubview:glass];
-        else if (bar.subviews.count > 1 && bar.subviews[1] != pill) [bar insertSubview:pill aboveSubview:glass];
-
-        // Exact lowered liquid glass capsule position.
         CGFloat bottomInset = bar.safeAreaInsets.bottom;
         CGFloat contentHeight = MAX(48.0, size.height - bottomInset);
         CGFloat capsuleHeight = 52.0;
-        CGFloat horizontalMargin = 14.0;
-        CGFloat width = MAX(100.0, size.width - horizontalMargin * 2.0);
         CGFloat baseY = (contentHeight - capsuleHeight) * 0.5;
         CGFloat bottomBreathing = bottomInset >= 20.0 ? 12.0 : 4.0;
         CGFloat maxY = MAX(0.0, size.height - bottomBreathing - capsuleHeight);
         CGFloat targetY = MIN(maxY, MAX(baseY, baseY + (bottomInset >= 20.0 ? 12.0 : 2.0)));
-
-        CGRect target = CGRectMake(horizontalMargin, targetY, width, capsuleHeight);
-        NSValue *prev = objc_getAssociatedObject(bar, kXZTabBarSizeKey);
-        if (!prev || !CGRectEqualToRect(prev.CGRectValue, target)) {
-            glass.frame = target;
-            XZShapeGlass(glass, capsuleHeight * 0.5, YES);
-            objc_setAssociatedObject(bar, kXZTabBarSizeKey, [NSValue valueWithCGRect:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        glass.hidden = NO;
-        pill.hidden = buttons.count == 0;
-
-        CGFloat glassMidY = CGRectGetMidY(target);
+        CGFloat glassMidY = targetY + capsuleHeight * 0.5;
         objc_setAssociatedObject(bar, kXZTabBarTargetMidYKey, @(glassMidY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
         NSUInteger laidOut = 0;
+        UIView *plusBtn = nil;
         for (UIView *btn in buttons) {
+            if (xzIsPlusButton(btn)) plusBtn = btn;
             if (btn.bounds.size.height >= 16.0 && btn.bounds.size.width >= 16.0) {
                 laidOut++;
                 xzCenterSingleButton(btn, bar, glassMidY);
             }
         }
 
-        // Attach draggable selection-pill gesture with delegate so TikTok's own
-        // recognizers never steal or block horizontal pill dragging.
+        // Compute the 3 separate glass frames: [Home|Shop]  [+]  [Inbox|Profile]
+        CGFloat margin = 10.0;
+        CGFloat gap = 10.0;
+        CGFloat plusSize = capsuleHeight; // 52x52 circle
+        CGFloat centerMidX = size.width * 0.5;
+        if (plusBtn && plusBtn.bounds.size.width >= 16.0) {
+            centerMidX = CGRectGetMidX([plusBtn convertRect:plusBtn.bounds toView:bar]);
+        }
+        CGRect plusRect = CGRectMake(centerMidX - plusSize * 0.5, targetY, plusSize, plusSize);
+        CGRect leftRect = CGRectMake(margin, targetY, MAX(96.0, CGRectGetMinX(plusRect) - gap - margin), capsuleHeight);
+        CGFloat rightX = CGRectGetMaxX(plusRect) + gap;
+        CGRect rightRect = CGRectMake(rightX, targetY, MAX(96.0, size.width - margin - rightX), capsuleHeight);
+
+        NSString *frameSig = [NSString stringWithFormat:@"%.0f,%.0f,%.0f,%.0f,%.0f",
+                              leftRect.size.width, plusRect.origin.x, rightRect.origin.x, rightRect.size.width, targetY];
+        NSString *prevSig = objc_getAssociatedObject(bar, kXZTabBarLastFramesKey);
+        if (!prevSig || ![prevSig isEqualToString:frameSig]) {
+            leftGlass.frame = leftRect;
+            XZShapeGlass(leftGlass, capsuleHeight * 0.5, YES);
+            plusGlass.frame = plusRect;
+            XZShapeGlass(plusGlass, plusSize * 0.5, YES);
+            rightGlass.frame = rightRect;
+            XZShapeGlass(rightGlass, capsuleHeight * 0.5, YES);
+            objc_setAssociatedObject(bar, kXZTabBarLastFramesKey, frameSig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        }
+        leftGlass.hidden = NO;
+        plusGlass.hidden = !plusBtn;
+        rightGlass.hidden = NO;
+
+        // Attach pan gesture spanning Left -> Plus -> Right so the pill drags across all 4 nav tabs.
         if (!objc_getAssociatedObject(bar, kXZTabBarPanKey)) {
             XZTabBarPanDelegate *del = [XZTabBarPanDelegate new];
             del.bar = bar;
@@ -378,23 +424,31 @@ static void xzUpdateTabBarGlass(UIView *bar) {
             objc_setAssociatedObject(bar, kXZTabBarPanKey, pan, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
+        NSArray<UIView *> *navButtons = xzNavButtonsOnly(buttons);
         BOOL isDragging = [objc_getAssociatedObject(bar, kXZTabBarDraggingKey) boolValue];
-        if (!isDragging && laidOut >= 2) {
-            NSInteger idx = xzDetectSelectedIndex(buttons);
-            if (idx == NSNotFound) {
-                NSNumber *saved = objc_getAssociatedObject(bar, kXZTabBarSelectedIdxKey);
-                idx = saved ? saved.integerValue : 0;
+        if (!isDragging && navButtons.count >= 2 && laidOut >= 4) {
+            UIView *selected = objc_getAssociatedObject(bar, kXZTabBarSelectedBtnKey);
+            if (!selected || ![navButtons containsObject:selected]) {
+                // Default to Home (first nav button) until TikTok reports the active tab.
+                selected = navButtons.firstObject;
+                objc_setAssociatedObject(bar, kXZTabBarSelectedBtnKey, selected, OBJC_ASSOCIATION_ASSIGN);
             }
-            if (idx < 0 || idx >= (NSInteger)buttons.count) idx = 0;
-            objc_setAssociatedObject(bar, kXZTabBarSelectedIdxKey, @(idx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            xzPlacePillAtButton(bar, pill, buttons[idx], NO);
+            pill.hidden = NO;
+            xzPlacePillAtButton(bar, pill, selected, NO);
+        } else if (navButtons.count == 0) {
+            pill.hidden = YES;
         }
 
         if (!gLoggedRealBar && laidOut >= 4) {
             gLoggedRealBar = YES;
-            XZLog(@"realBar=%@ size=%.0fx%.0f safeB=%.0f laidOut=%lu glassMid=%.1f",
-                  NSStringFromClass(bar.class), size.width, size.height, bottomInset,
-                  (unsigned long)laidOut, glassMidY);
+            NSMutableString *st = [NSMutableString string];
+            for (UIView *b in buttons) {
+                NSInteger s = -1;
+                if ([b respondsToSelector:@selector(currentStatus)]) s = ((NSInteger (*)(id, SEL))objc_msgSend)(b, @selector(currentStatus));
+                [st appendFormat:@" %ld", (long)s];
+            }
+            XZLog(@"3-piece bar %.0fx%.0f mid=%.1f btns=%lu statuses=[%@]",
+                  size.width, size.height, glassMidY, (unsigned long)laidOut, st);
         }
     } @finally {
         gUpdatingTabBar = NO;
@@ -403,18 +457,20 @@ static void xzUpdateTabBarGlass(UIView *bar) {
 
 static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
     if (!XZPref(XZKeyGlass) || !bar || !pan) return;
-    UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
+    UIVisualEffectView *left = objc_getAssociatedObject(bar, kXZLeftGlassKey);
+    UIVisualEffectView *right = objc_getAssociatedObject(bar, kXZRightGlassKey);
     UIVisualEffectView *pill = objc_getAssociatedObject(bar, kXZTabBarPillKey);
-    if (!glass || !pill || glass.hidden) return;
-    NSArray<UIView *> *buttons = xzRealTabButtons(bar, glass, pill);
-    if (buttons.count == 0) return;
+    if (!left || !pill || left.hidden) return;
+
+    NSArray<UIView *> *navButtons = xzNavButtonsOnly(xzRealTabButtons(bar));
+    if (navButtons.count == 0) return;
 
     CGPoint loc = [pan locationInView:bar];
-    CGRect gf = glass.frame;
-    CGFloat halfW = pill.bounds.size.width * 0.5;
-    CGFloat minX = gf.origin.x + 4.0 + halfW;
-    CGFloat maxX = CGRectGetMaxX(gf) - 4.0 - halfW;
+    CGFloat minX = left.frame.origin.x + 4.0 + pill.bounds.size.width * 0.5;
+    CGFloat maxX = CGRectGetMaxX((right && !right.hidden) ? right.frame : left.frame) - 4.0 - pill.bounds.size.width * 0.5;
     CGFloat clampedX = MIN(maxX, MAX(minX, loc.x));
+    NSNumber *mid = objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey);
+    CGFloat midY = mid ? mid.doubleValue : CGRectGetMidY(left.frame);
 
     UISelectionFeedbackGenerator *haptic = objc_getAssociatedObject(bar, kXZTabBarHapticKey);
     if (!haptic) {
@@ -424,8 +480,8 @@ static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
 
     NSInteger nearestIdx = 0;
     CGFloat bestDist = CGFLOAT_MAX;
-    for (NSUInteger i = 0; i < buttons.count; i++) {
-        CGFloat bx = CGRectGetMidX([buttons[i] convertRect:buttons[i].bounds toView:bar]);
+    for (NSUInteger i = 0; i < navButtons.count; i++) {
+        CGFloat bx = CGRectGetMidX([navButtons[i] convertRect:navButtons[i].bounds toView:bar]);
         CGFloat d = fabs(bx - clampedX);
         if (d < bestDist) {
             bestDist = d;
@@ -437,12 +493,13 @@ static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
         objc_setAssociatedObject(bar, kXZTabBarDraggingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(bar, kXZTabBarHoverIdxKey, @(nearestIdx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [haptic prepare];
+        pill.hidden = NO;
         [UIView animateWithDuration:0.14 animations:^{
-            pill.center = CGPointMake(clampedX, CGRectGetMidY(gf));
+            pill.center = CGPointMake(clampedX, midY);
             pill.transform = CGAffineTransformMakeScale(1.08, 1.08);
         }];
     } else if (pan.state == UIGestureRecognizerStateChanged) {
-        pill.center = CGPointMake(clampedX, CGRectGetMidY(gf));
+        pill.center = CGPointMake(clampedX, midY);
         NSNumber *prevHover = objc_getAssociatedObject(bar, kXZTabBarHoverIdxKey);
         if (!prevHover || prevHover.integerValue != nearestIdx) {
             objc_setAssociatedObject(bar, kXZTabBarHoverIdxKey, @(nearestIdx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -450,8 +507,8 @@ static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
         }
     } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled || pan.state == UIGestureRecognizerStateFailed) {
         objc_setAssociatedObject(bar, kXZTabBarDraggingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(bar, kXZTabBarSelectedIdxKey, @(nearestIdx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        UIView *targetBtn = buttons[nearestIdx];
+        UIView *targetBtn = navButtons[nearestIdx];
+        objc_setAssociatedObject(bar, kXZTabBarSelectedBtnKey, targetBtn, OBJC_ASSOCIATION_ASSIGN);
         xzPlacePillAtButton(bar, pill, targetBtn, YES);
         if (pan.state == UIGestureRecognizerStateEnded) {
             xzActivateTabButton(targetBtn);
@@ -479,6 +536,14 @@ static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
 - (void)setBackgroundColor:(UIColor *)color {
     %orig(XZPref(XZKeyGlass) ? UIColor.clearColor : color);
 }
+- (void)updateLiquidGlassSelectionIndicatorWithSelectedButton:(UIView *)btn animated:(BOOL)animated {
+    %orig;
+    xzRecordSelectedButton(btn, animated);
+}
+- (void)updateLiquidGlassSelectionIndicatorForDeferredPrimarySwitchWithSelectedButton:(UIView *)btn animated:(BOOL)animated {
+    %orig;
+    xzRecordSelectedButton(btn, animated);
+}
 %new
 - (void)xzHandleGlassPillPan:(UIPanGestureRecognizer *)pan {
     xzHandlePan((UIView *)self, pan);
@@ -491,6 +556,10 @@ static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
 - (void)layoutSubviews {
     %orig;
     xzCenterButtonFromSelf((UIView *)self);
+}
+- (void)onTapWithSender:(id)sender {
+    %orig;
+    xzRecordSelectedButton((UIView *)self, YES);
 }
 - (void)setCenter:(CGPoint)center {
     if (!gUpdatingTabBar && XZPref(XZKeyGlass)) {
