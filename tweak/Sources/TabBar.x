@@ -221,50 +221,67 @@ static void xzCenterButtonFromSelf(UIView *btn) {
     }
 }
 
-static UIVisualEffectView *xzMakeGlassPane(UIView *bar, const void *key, BOOL isPill) {
+static UIView *xzMakePillView(UIView *bar) {
+    UIView *pill = objc_getAssociatedObject(bar, kXZTabBarPillKey);
+    if (!pill) {
+        // Pure rounded lens UIView (never nest a UIGlassEffect inside another UIGlassEffect,
+        // which causes the faint rectangular artifact box behind the pill!).
+        pill = [[UIView alloc] init];
+        pill.userInteractionEnabled = NO;
+        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
+        pill.layer.cornerCurve = kCACornerCurveContinuous;
+        pill.clipsToBounds = YES;
+        objc_setAssociatedObject(bar, kXZTabBarPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return pill;
+}
+
+static UIVisualEffectView *xzMakeGlassPane(UIView *bar, const void *key) {
     UIVisualEffectView *pane = objc_getAssociatedObject(bar, key);
     if (!pane) {
-        UIVisualEffect *effect = XZGlassEffect();
-        pane = [[UIVisualEffectView alloc] initWithEffect:effect];
+        pane = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
         pane.userInteractionEnabled = NO;
         pane.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        if (isPill) {
-            // Native iOS 26 / VexoraIOS-style frosted glass lens — bright, borderless, interactive.
-            UIVisualEffect *pe = pane.effect;
-            if ([pe respondsToSelector:@selector(setInteractive:)]) {
-                ((void (*)(id, SEL, BOOL))objc_msgSend)(pe, @selector(setInteractive:), YES);
-            }
-            pane.contentView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
-            pane.layer.borderWidth = 0.0;
-        } else {
-            pane.contentView.backgroundColor = UIColor.clearColor;
-            pane.layer.borderWidth = 0.5;
-            pane.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
-        }
+        pane.contentView.backgroundColor = UIColor.clearColor;
+        pane.layer.borderWidth = 0.5;
+        pane.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
         objc_setAssociatedObject(bar, key, pane, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return pane;
 }
 
+static CGRect xzOwnerCapsuleForButton(UIView *bar, UIView *btn) {
+    UIVisualEffectView *left = objc_getAssociatedObject(bar, kXZLeftGlassKey);
+    UIVisualEffectView *right = objc_getAssociatedObject(bar, kXZRightGlassKey);
+    if (!right || right.hidden) return left ? left.frame : bar.bounds;
+    CGFloat bx = CGRectGetMidX([btn convertRect:btn.bounds toView:bar]);
+    return (fabs(bx - CGRectGetMidX(left.frame)) <= fabs(bx - CGRectGetMidX(right.frame))) ? left.frame : right.frame;
+}
+
 static void xzPlacePillAtButton(UIView *bar, UIView *pill, UIView *btn, BOOL animated) {
     if (!bar || !pill || !btn || xzIsPlusButton(btn)) return;
     NSNumber *mid = objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey);
-    CGFloat targetY = mid ? mid.doubleValue : 36.5;
+    CGRect owner = xzOwnerCapsuleForButton(bar, btn);
+    CGFloat targetY = mid ? mid.doubleValue : CGRectGetMidY(owner);
     CGRect bf = [btn convertRect:btn.bounds toView:bar];
-    CGFloat pillH = 46.0;
-    CGFloat pillW = MIN(MAX(64.0, bf.size.width - 6.0), 86.0);
-    CGFloat targetX = CGRectGetMidX(bf);
+    CGFloat pillH = 44.0;
+    CGFloat maxAllowedW = MAX(48.0, owner.size.width * 0.5 - 6.0);
+    CGFloat pillW = MIN(maxAllowedW, MAX(58.0, bf.size.width - 8.0));
+    CGFloat minX = CGRectGetMinX(owner) + 4.0 + pillW * 0.5;
+    CGFloat maxX = CGRectGetMaxX(owner) - 4.0 - pillW * 0.5;
+    CGFloat targetX = MIN(maxX, MAX(minX, CGRectGetMidX(bf)));
     void (^apply)(void) = ^{
+        pill.alpha = 1.0;
         pill.transform = CGAffineTransformIdentity;
         pill.bounds = CGRectMake(0, 0, pillW, pillH);
         pill.center = CGPointMake(targetX, targetY);
-        XZShapeGlass(pill, pillH * 0.5, YES);
+        pill.layer.cornerRadius = pillH * 0.5;
     };
     if (animated) {
         [UIView animateWithDuration:0.28
                               delay:0
-             usingSpringWithDamping:0.78
-              initialSpringVelocity:0.40
+             usingSpringWithDamping:0.80
+              initialSpringVelocity:0.35
                             options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:apply
                          completion:nil];
@@ -333,10 +350,10 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     if (xzIsFakeTabBar(bar)) return;
     gUpdatingTabBar = YES;
     @try {
-        UIVisualEffectView *leftGlass = xzMakeGlassPane(bar, kXZLeftGlassKey, NO);
-        UIVisualEffectView *plusGlass = xzMakeGlassPane(bar, kXZPlusGlassKey, NO);
-        UIVisualEffectView *rightGlass = xzMakeGlassPane(bar, kXZRightGlassKey, NO);
-        UIVisualEffectView *pill = xzMakeGlassPane(bar, kXZTabBarPillKey, YES);
+        UIVisualEffectView *leftGlass = xzMakeGlassPane(bar, kXZLeftGlassKey);
+        UIVisualEffectView *plusGlass = xzMakeGlassPane(bar, kXZPlusGlassKey);
+        UIVisualEffectView *rightGlass = xzMakeGlassPane(bar, kXZRightGlassKey);
+        UIView *pill = xzMakePillView(bar);
 
         NSArray<UIView *> *buttons = xzRealTabButtons(bar);
         if (!XZPref(XZKeyGlass)) {
@@ -484,8 +501,9 @@ static void xzUpdateTabBarGlass(UIView *bar) {
 static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
     if (!XZPref(XZKeyGlass) || !bar || !pan) return;
     UIVisualEffectView *left = objc_getAssociatedObject(bar, kXZLeftGlassKey);
+    UIVisualEffectView *plus = objc_getAssociatedObject(bar, kXZPlusGlassKey);
     UIVisualEffectView *right = objc_getAssociatedObject(bar, kXZRightGlassKey);
-    UIVisualEffectView *pill = objc_getAssociatedObject(bar, kXZTabBarPillKey);
+    UIView *pill = objc_getAssociatedObject(bar, kXZTabBarPillKey);
     if (!left || !pill || left.hidden) return;
 
     NSArray<UIView *> *navButtons = xzNavButtonsOnly(xzRealTabButtons(bar));
@@ -497,6 +515,10 @@ static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
     CGFloat clampedX = MIN(maxX, MAX(minX, loc.x));
     NSNumber *mid = objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey);
     CGFloat midY = mid ? mid.doubleValue : CGRectGetMidY(left.frame);
+
+    // Hide/fade the pill while dragging over the center Upload circle so it never sits on top of '+'.
+    BOOL overMiddle = (plus && !plus.hidden && CGRectContainsPoint(CGRectInset(plus.frame, -4.0, -8.0), CGPointMake(clampedX, midY)));
+    CGFloat dragAlpha = overMiddle ? 0.0 : 1.0;
 
     UISelectionFeedbackGenerator *haptic = objc_getAssociatedObject(bar, kXZTabBarHapticKey);
     if (!haptic) {
@@ -521,11 +543,15 @@ static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
         [haptic prepare];
         pill.hidden = NO;
         [UIView animateWithDuration:0.14 animations:^{
+            pill.alpha = dragAlpha;
             pill.center = CGPointMake(clampedX, midY);
-            pill.transform = CGAffineTransformMakeScale(1.08, 1.08);
+            pill.transform = CGAffineTransformMakeScale(1.06, 1.06);
         }];
     } else if (pan.state == UIGestureRecognizerStateChanged) {
         pill.center = CGPointMake(clampedX, midY);
+        if (fabs(pill.alpha - dragAlpha) > 0.05) {
+            [UIView animateWithDuration:0.10 animations:^{ pill.alpha = dragAlpha; }];
+        }
         NSNumber *prevHover = objc_getAssociatedObject(bar, kXZTabBarHoverIdxKey);
         if (!prevHover || prevHover.integerValue != nearestIdx) {
             objc_setAssociatedObject(bar, kXZTabBarHoverIdxKey, @(nearestIdx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);

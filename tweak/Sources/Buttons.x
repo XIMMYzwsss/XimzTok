@@ -534,53 +534,94 @@ static void xzGlassInputPillsSoon(UIView *view) {
 %end
 %end
 
-static BOOL gLoggedIMTree;
+// Force pure see-through Liquid Glass on known exact input pill classes
+// (TikTokCommentImpl.TextBgView and AWEIMChatRoomBlurrableBackgroundView),
+// even when their backgroundColor alpha is 0.00!
+static void xzForceGlassPill(UIView *view) {
+    if (!view || !view.window || view.hidden || view.alpha < 0.05) return;
+    if (xzInsideExcludedArea(view)) return;
+    UIVisualEffectView *glass = objc_getAssociatedObject(view, kXZChromeGlassKey);
+    if (!XZPref(XZKeyGlass)) {
+        if (glass) glass.hidden = YES;
+        return;
+    }
+    CGSize size = view.bounds.size;
+    if (size.width < 80.0 || size.height < 24.0 || size.height > 80.0) return;
 
-static void xzLogIMSubtree(UIView *node, UIView *root, NSInteger depth) {
-    if (!node || depth > 2) return;
-    for (UIView *sub in node.subviews) {
-        CGRect f = [sub convertRect:sub.bounds toView:root];
-        CGFloat alpha = sub.backgroundColor ? CGColorGetAlpha(sub.backgroundColor.CGColor) : 0.0;
-        XZLog(@"  im[%ld] %@ (%.0f,%.0f %.0fx%.0f r=%.0f a=%.2f)",
-              (long)depth, NSStringFromClass(sub.class),
-              f.origin.x, f.origin.y, f.size.width, f.size.height,
-              sub.layer.cornerRadius, alpha);
-        xzLogIMSubtree(sub, root, depth + 1);
+    if (!glass) {
+        glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
+        glass.userInteractionEnabled = NO;
+        glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        glass.contentView.backgroundColor = UIColor.clearColor;
+        glass.layer.borderWidth = 0.5;
+        glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        objc_setAssociatedObject(view, kXZChromeGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (glass.superview != view) [view insertSubview:glass atIndex:0];
+    else if (view.subviews.firstObject != glass) [view sendSubviewToBack:glass];
+
+    CGRect bounds = view.bounds;
+    NSValue *prev = objc_getAssociatedObject(view, kXZChromeFrameKey);
+    if (!prev || !CGRectEqualToRect(prev.CGRectValue, bounds)) {
+        glass.frame = bounds;
+        XZShapeGlass(glass, bounds.size.height * 0.5, YES);
+        objc_setAssociatedObject(view, kXZChromeFrameKey, [NSValue valueWithCGRect:bounds], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    glass.hidden = NO;
+    view.backgroundColor = UIColor.clearColor;
+    view.layer.backgroundColor = UIColor.clearColor.CGColor;
+    view.layer.borderWidth = 0;
+    view.opaque = NO;
+    for (UIView *sub in view.subviews) {
+        if (sub == glass || sub.hidden) continue;
+        if ([sub isKindOfClass:UIVisualEffectView.class]) {
+            ((UIVisualEffectView *)sub).hidden = YES;
+            ((UIVisualEffectView *)sub).effect = nil;
+        } else if (![sub isKindOfClass:UILabel.class] && ![sub isKindOfClass:UIImageView.class]
+                   && ![sub isKindOfClass:UIControl.class] && ![sub isKindOfClass:UITextView.class]
+                   && ![sub isKindOfClass:UITextField.class]
+                   && sub.bounds.size.width >= size.width * 0.85 && sub.bounds.size.height >= size.height * 0.75) {
+            sub.backgroundColor = UIColor.clearColor;
+            sub.layer.backgroundColor = UIColor.clearColor.CGColor;
+            sub.opaque = NO;
+        }
     }
 }
 
-// Direct hook on TikTokCommentImpl.TextBgView (verified 362x40 in Debug Log!).
-// Guarantees instant liquid glass the moment the comment sheet opens!
+// Direct hook on TikTokCommentImpl.TextBgView (verified 404x40 in Debug Log!).
 %group XZCommentTextBg
 %hook _TtC17TikTokCommentImpl10TextBgView
 - (void)didMoveToWindow {
     %orig;
     UIView *v = (UIView *)self;
-    xzApplyChromeGlass(v, NO, YES);
+    xzForceGlassPill(v);
     __weak UIView *wv = v;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (wv && wv.window) xzApplyChromeGlass(wv, NO, YES);
+        if (wv && wv.window) xzForceGlassPill(wv);
     });
 }
 - (void)layoutSubviews {
     %orig;
-    xzApplyChromeGlass((UIView *)self, NO, YES);
+    xzForceGlassPill((UIView *)self);
 }
 %end
 %end
 
-%group XZIMChatInputVC
-%hook _TtC17TikTokIMImplSwift23ChatInputViewController
-- (void)viewDidLayoutSubviews {
+// Direct hook on AWEIMChatRoomBlurrableBackgroundView (verified 360x45 r=22 a=0.00 in Debug Log!).
+%group XZIMBlurBg
+%hook AWEIMChatRoomBlurrableBackgroundView
+- (void)didMoveToWindow {
     %orig;
-    UIView *v = [(UIViewController *)self view];
-    if (!v || !v.window) return;
-    BOOL applied = xzGlassInputPills(v, 0);
-    if (!gLoggedIMTree && v.bounds.size.height > 20.0) {
-        gLoggedIMTree = YES;
-        XZLog(@"IM input VC view=%.0fx%.0f applied=%d", v.bounds.size.width, v.bounds.size.height, applied);
-        xzLogIMSubtree(v, v, 0);
-    }
+    UIView *v = (UIView *)self;
+    xzForceGlassPill(v);
+    __weak UIView *wv = v;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (wv && wv.window) xzForceGlassPill(wv);
+    });
+}
+- (void)layoutSubviews {
+    %orig;
+    xzForceGlassPill((UIView *)self);
 }
 %end
 %end
@@ -695,7 +736,7 @@ static void xzLogIMSubtree(UIView *node, UIView *root, NSInteger depth) {
     if (NSClassFromString(@"TTKAutoCutEntranceButton")) %init(XZAutoCutEnt);
     if (NSClassFromString(@"AWEFeedTikBotButton")) %init(XZTacoBot);
     if (objc_getClass("_TtC17TikTokCommentImpl10TextBgView")) %init(XZCommentTextBg);
-    if (objc_getClass("_TtC17TikTokIMImplSwift23ChatInputViewController")) %init(XZIMChatInputVC);
+    if (NSClassFromString(@"AWEIMChatRoomBlurrableBackgroundView")) %init(XZIMBlurBg);
     if (objc_getClass("_TtC17TikTokCommentImpl19TTKCommentInputView")) %init(XZCommentInputBar);
     if (NSClassFromString(@"TTKCommentInputTextView")) %init(XZCommentInputText);
     if (NSClassFromString(@"GBLCommentInputBarView")) %init(XZGBLCommentInput);
