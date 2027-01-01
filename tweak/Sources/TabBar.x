@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <math.h>
 #import "XZGlass.h"
 #import "XZPrefs.h"
@@ -8,10 +9,14 @@
 
 static const void *kXZTabBarGlassKey = &kXZTabBarGlassKey;
 static const void *kXZTabBarSizeKey = &kXZTabBarSizeKey;
-static BOOL gLoggedBarLayout;
+static BOOL gLoggedRealBar;
 
-// Case-insensitive match so AWETabbarButton, TTKTabBarButton, AWETabBarPlusButton,
-// UITabBarButton, etc. are all matched reliably.
+static BOOL xzIsFakeTabBar(UIView *bar) {
+    if (!bar) return NO;
+    NSString *name = NSStringFromClass(bar.class);
+    return [name isEqualToString:@"TTKFakeTabBar"] || [name hasSuffix:@".TTKFakeTabBar"];
+}
+
 static BOOL xzIsTabButtonName(NSString *name) {
     if (!name.length) return NO;
     return [name localizedCaseInsensitiveContainsString:@"tabbarbutton"]
@@ -23,12 +28,10 @@ static BOOL xzIsTabButton(UIView *view, UIView *bar) {
     NSString *name = NSStringFromClass(view.class);
     if ([name hasPrefix:@"XZ"]) return NO;
     if (xzIsTabButtonName(name)) return YES;
-
-    // Fallback: direct/nested UIControl or UIButton sized like a single tab slot.
     if ([view isKindOfClass:UIControl.class] && bar.bounds.size.width >= 180.0) {
         CGSize s = view.bounds.size;
         if (s.width >= 32.0 && s.width <= bar.bounds.size.width * 0.45
-            && s.height >= 28.0 && s.height <= bar.bounds.size.height + 8.0) {
+            && s.height >= 28.0 && s.height <= bar.bounds.size.height + 12.0) {
             return YES;
         }
     }
@@ -99,16 +102,42 @@ static void xzHideSiblingGlass(UIView *bar, UIView *glass) {
     }
 }
 
-static void xzCollectTabButtons(UIView *node, UIView *bar, UIView *glass, NSMutableArray<UIView *> *out) {
+static void xzCollectButtonsFromHierarchy(UIView *node, UIView *bar, UIView *glass, NSMutableArray<UIView *> *out) {
     if (!node || node == glass) return;
     for (UIView *sub in node.subviews) {
         if (sub == glass) continue;
         if (xzIsTabButton(sub, bar)) {
-            [out addObject:sub];
-            continue; // Stop here so child views never double-shift.
+            if (![out containsObject:sub]) [out addObject:sub];
+            continue;
         }
-        xzCollectTabButtons(sub, bar, glass, out);
+        xzCollectButtonsFromHierarchy(sub, bar, glass, out);
     }
+}
+
+// Prefer TTKTabBar's own -[TTKTabBar buttons] array (found in MusicallyCore 48.3.0),
+// then merge any additional tab buttons found in the subview hierarchy.
+static NSArray<UIView *> *xzRealTabButtons(UIView *bar, UIView *glass) {
+    NSMutableArray<UIView *> *result = [NSMutableArray array];
+    SEL buttonsSel = @selector(buttons);
+    if ([bar respondsToSelector:buttonsSel]) {
+        @try {
+            id obj = ((id (*)(id, SEL))objc_msgSend)(bar, buttonsSel);
+            if ([obj isKindOfClass:NSArray.class]) {
+                for (id item in (NSArray *)obj) {
+                    if ([item isKindOfClass:UIView.class]) {
+                        UIView *v = (UIView *)item;
+                        if (v != glass && ![result containsObject:v]) {
+                            [result addObject:v];
+                        }
+                    }
+                }
+            }
+        } @catch (NSException *ex) {
+            XZError(@"TTKTabBar.buttons threw: %@", ex.reason ?: ex.name);
+        }
+    }
+    xzCollectButtonsFromHierarchy(bar, bar, glass, result);
+    return result;
 }
 
 static void xzLogBarTree(UIView *node, UIView *bar, NSInteger depth) {
@@ -124,10 +153,12 @@ static void xzLogBarTree(UIView *node, UIView *bar, NSInteger depth) {
 
 static void xzUpdateTabBarGlass(UIView *bar) {
     if (!bar || !bar.window || bar.hidden || bar.alpha < 0.05) return;
+    // TTKFakeTabBar is a proxy UITabBar holding iOS 26's _UITabButton duplicates.
+    // Never draw a second glass capsule or shift buttons on the proxy bar.
+    if (xzIsFakeTabBar(bar)) return;
 
     UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
-    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
-    xzCollectTabButtons(bar, bar, glass, buttons);
+    NSArray<UIView *> *buttons = xzRealTabButtons(bar, glass);
 
     if (!XZPref(XZKeyGlass)) {
         if (glass) glass.hidden = YES;
@@ -183,21 +214,21 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     }
     glass.hidden = NO;
 
-    // Reset transforms, measure each tab button's actual vertical center in bar coordinates,
-    // and shift each button individually so every single icon sits dead-center in the capsule.
+    // Reset transforms, measure each real tab button's vertical midpoint in bar coordinates,
+    // and shift each one directly into the center of the glass capsule.
     CGFloat glassMidY = CGRectGetMidY(target);
     for (UIView *btn in buttons) {
         btn.transform = CGAffineTransformIdentity;
         CGRect frame = [btn convertRect:btn.bounds toView:bar];
         CGFloat dy = glassMidY - CGRectGetMidY(frame);
-        if (dy < -28.0) dy = -28.0;
-        if (dy > 28.0) dy = 28.0;
+        if (dy < -32.0) dy = -32.0;
+        if (dy > 32.0) dy = 32.0;
         btn.transform = fabs(dy) > 0.5 ? CGAffineTransformMakeTranslation(0, dy) : CGAffineTransformIdentity;
     }
 
-    if (!gLoggedBarLayout && buttons.count > 0) {
-        gLoggedBarLayout = YES;
-        XZLog(@"tabbar=%@ size=%.0fx%.0f safeB=%.0f btns=%lu glassMid=%.1f",
+    if (!gLoggedRealBar && buttons.count > 0) {
+        gLoggedRealBar = YES;
+        XZLog(@"realBar=%@ size=%.0fx%.0f safeB=%.0f btns=%lu glassMid=%.1f",
               NSStringFromClass(bar.class), size.width, size.height, bottomInset,
               (unsigned long)buttons.count, glassMidY);
         for (UIView *btn in buttons) {
@@ -217,6 +248,7 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     xzUpdateTabBarGlass(self);
 }
 - (void)setBackgroundColor:(UIColor *)color {
+    if (xzIsFakeTabBar(self)) { %orig(UIColor.clearColor); return; }
     %orig(XZPref(XZKeyGlass) ? UIColor.clearColor : color);
 }
 %end

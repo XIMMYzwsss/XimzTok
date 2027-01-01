@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import "XZGlass.h"
 #import "XZPrefs.h"
 #import "XZLog.h"
@@ -16,6 +17,7 @@ static BOOL xzInsideExcludedArea(UIView *view) {
         NSString *name = NSStringFromClass(walk.class);
         if ([name hasPrefix:@"XZ"]) return YES;
         if ([name isEqualToString:@"TTKTabBar"]
+            || [name isEqualToString:@"TTKFakeTabBar"]
             || [name hasSuffix:@".TTKTabBar"]
             || [name localizedCaseInsensitiveContainsString:@"tabbarbutton"]
             || [name localizedCaseInsensitiveContainsString:@"tabbarplus"]) {
@@ -37,6 +39,15 @@ static BOOL xzInsideExcludedArea(UIView *view) {
     return NO;
 }
 
+static BOOL xzAlreadyNativeGlass(UIView *view) {
+    if ([view respondsToSelector:@selector(isLiquidGlassEnabled)]) {
+        if (((BOOL (*)(id, SEL))objc_msgSend)(view, @selector(isLiquidGlassEnabled))) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static BOOL xzIsSaturatedAccent(UIColor *color) {
     if (!color) return NO;
     CGFloat h = 0, s = 0, b = 0, a = 0;
@@ -52,7 +63,6 @@ static BOOL xzIsVisibleFill(UIColor *color) {
 }
 
 static BOOL xzHasEligibleBackground(UIView *view, UIView *glass) {
-    // Remember confirmed background buttons so clearing their fill doesn't turn glass back off.
     if ([objc_getAssociatedObject(view, kXZChromeHasBgKey) boolValue]) return YES;
 
     if (xzIsSaturatedAccent(view.backgroundColor)) return NO;
@@ -66,7 +76,6 @@ static BOOL xzHasEligibleBackground(UIView *view, UIView *glass) {
         return YES;
     }
 
-    // Check immediate non-image/non-label backdrop subview.
     CGSize size = view.bounds.size;
     for (UIView *sub in view.subviews) {
         if (sub == glass || sub.hidden || sub.alpha < 0.12) continue;
@@ -95,6 +104,9 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
         if (glass) glass.hidden = YES;
         return;
     }
+
+    // Do not double-glass buttons already using TikTok's native Liquid Glass engine.
+    if (!glass && xzAlreadyNativeGlass(view)) return;
 
     CGSize size = view.bounds.size;
     if (size.width < 26 || size.height < 26) return;
@@ -237,51 +249,45 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %end
 %end
 
-// TUX / TTK / AWE backgrounded pill, chip, capsule & action views
+// TUX / TTK / AWE Swift & ObjC backgrounded buttons, chips, segmented controls
 %group XZTuxButton
 %hook TUXButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
 
-%group XZTuxButtonView
-%hook TUXButtonView
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
 %group XZTuxSwiftButton
-%hook TUXSwiftButton
+%hook _TtC8TUXSwift14TUXSwiftButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
 
-%group XZTuxCapsule
-%hook TUXSingleCapsuleButton
+%group XZTuxSurfaceButton
+%hook _TtC8TUXSwift16TUXSurfaceButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
 
-%group XZTuxCapsuleView
-%hook TUXCapsuleButtonView
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
-%end
-%end
-
-%group XZTuxStyled
-%hook TUXStyledButton
-- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%group XZTuxSurfaceClose
+%hook _TtC8TUXSwift21TUXSurfaceCloseButton
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, YES, NO); }
 %end
 %end
 
 %group XZTuxChip
-%hook TUXChip
+%hook _TtC8TUXSwift7TUXChip
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
 
 %group XZTuxChipCell
 %hook TUXChipCollectionCell
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
+%group XZTuxSeg
+%hook TUXSegmentedControl
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
@@ -300,6 +306,12 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 
 %group XZNaviPill
 %hook TTKNaviPillButton
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
+%group XZInboxFilter
+%hook TTKInboxFilterButton
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
 %end
 %end
@@ -374,16 +386,16 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (NSClassFromString(@"TTKCIShareMoreSearchBar")) %init(XZShareSearch);
     if (NSClassFromString(@"TTKSearchBarCapsuleView")) %init(XZSearchCapsule);
     if (NSClassFromString(@"TUXButton")) %init(XZTuxButton);
-    if (NSClassFromString(@"TUXButtonView")) %init(XZTuxButtonView);
-    if (NSClassFromString(@"TUXSwiftButton")) %init(XZTuxSwiftButton);
-    if (NSClassFromString(@"TUXSingleCapsuleButton")) %init(XZTuxCapsule);
-    if (NSClassFromString(@"TUXCapsuleButtonView")) %init(XZTuxCapsuleView);
-    if (NSClassFromString(@"TUXStyledButton")) %init(XZTuxStyled);
-    if (NSClassFromString(@"TUXChip")) %init(XZTuxChip);
+    if (objc_getClass("_TtC8TUXSwift14TUXSwiftButton")) %init(XZTuxSwiftButton);
+    if (objc_getClass("_TtC8TUXSwift16TUXSurfaceButton")) %init(XZTuxSurfaceButton);
+    if (objc_getClass("_TtC8TUXSwift21TUXSurfaceCloseButton")) %init(XZTuxSurfaceClose);
+    if (objc_getClass("_TtC8TUXSwift7TUXChip")) %init(XZTuxChip);
     if (NSClassFromString(@"TUXChipCollectionCell")) %init(XZTuxChipCell);
+    if (NSClassFromString(@"TUXSegmentedControl")) %init(XZTuxSeg);
     if (NSClassFromString(@"TTKStudioTUXButton")) %init(XZStudioTuxBtn);
     if (NSClassFromString(@"TTKRelationButton")) %init(XZRelationButton);
     if (NSClassFromString(@"TTKNaviPillButton")) %init(XZNaviPill);
+    if (NSClassFromString(@"TTKInboxFilterButton")) %init(XZInboxFilter);
     if (NSClassFromString(@"TTKDetailsActionButton")) %init(XZDetailsAction);
     if (NSClassFromString(@"TTKCommentSearchEntranceButton")) %init(XZCommentSearch);
     if (NSClassFromString(@"TTKCommentInteractionReplyButton")) %init(XZCommentReply);
