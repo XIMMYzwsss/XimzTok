@@ -10,6 +10,7 @@
 static const void *kXZTabBarGlassKey = &kXZTabBarGlassKey;
 static const void *kXZTabBarSizeKey = &kXZTabBarSizeKey;
 static const void *kXZTabBarTargetMidYKey = &kXZTabBarTargetMidYKey;
+static const void *kXZBtnTargetTyKey = &kXZBtnTargetTyKey;
 static BOOL gLoggedRealBar;
 static BOOL gUpdatingTabBar;
 
@@ -150,8 +151,6 @@ static void xzCenterSingleButton(UIView *btn, UIView *bar, CGFloat glassMidY) {
     if (!btn || !bar || btn.hidden || btn.alpha < 0.05) return;
     if (btn.bounds.size.height < 16.0 || btn.bounds.size.width < 16.0) return;
 
-    // Use the button's own frame midpoint (subtracting current transform.ty so we
-    // never mutate transform during measurement and never overshoot on icon-only subviews).
     CGFloat currentTy = btn.transform.ty;
     CGRect frame = [btn convertRect:btn.bounds toView:bar];
     CGFloat unshiftedMidY = CGRectGetMidY(frame) - currentTy;
@@ -160,9 +159,23 @@ static void xzCenterSingleButton(UIView *btn, UIView *bar, CGFloat glassMidY) {
     if (targetTy > 24.0) targetTy = 24.0;
     if (fabs(targetTy) <= 0.5) targetTy = 0.0;
 
+    // Persist the exact vertical shift on the button so setTransform: can preserve it
+    // whenever TikTok resets transform to Identity or runs a tap/tab-switch animation.
+    objc_setAssociatedObject(btn, kXZBtnTargetTyKey, @(targetTy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
     if (fabs(targetTy - currentTy) > 0.5) {
-        btn.transform = targetTy == 0.0 ? CGAffineTransformIdentity : CGAffineTransformMakeTranslation(0, targetTy);
+        CGAffineTransform t = btn.transform;
+        t.ty = targetTy;
+        btn.transform = t;
     }
+}
+
+static CGAffineTransform xzApplyLockedTy(UIView *btn, CGAffineTransform incoming) {
+    if (!XZPref(XZKeyGlass) || !btn) return incoming;
+    NSNumber *locked = objc_getAssociatedObject(btn, kXZBtnTargetTyKey);
+    if (!locked) return incoming;
+    incoming.ty = locked.doubleValue;
+    return incoming;
 }
 
 static void xzCenterButtonFromSelf(UIView *btn) {
@@ -300,12 +313,28 @@ static void xzUpdateTabBarGlass(UIView *bar) {
     %orig;
     xzCenterButtonFromSelf((UIView *)self);
 }
+- (void)setTransform:(CGAffineTransform)transform {
+    if (gUpdatingTabBar) { %orig; return; }
+    %orig(xzApplyLockedTy((UIView *)self, transform));
+}
+- (void)setFrame:(CGRect)frame {
+    %orig;
+    xzCenterButtonFromSelf((UIView *)self);
+}
 %end
 %end
 
 %group XZPlusBtn
 %hook AWETabBarPlusButton
 - (void)layoutSubviews {
+    %orig;
+    xzCenterButtonFromSelf((UIView *)self);
+}
+- (void)setTransform:(CGAffineTransform)transform {
+    if (gUpdatingTabBar) { %orig; return; }
+    %orig(xzApplyLockedTy((UIView *)self, transform));
+}
+- (void)setFrame:(CGRect)frame {
     %orig;
     xzCenterButtonFromSelf((UIView *)self);
 }
