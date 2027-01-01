@@ -224,11 +224,12 @@ static void xzCenterButtonFromSelf(UIView *btn) {
 static UIView *xzMakePillView(UIView *bar) {
     UIView *pill = objc_getAssociatedObject(bar, kXZTabBarPillKey);
     if (!pill) {
-        // Pure rounded lens UIView (never nest a UIGlassEffect inside another UIGlassEffect,
-        // which causes the faint rectangular artifact box behind the pill!).
+        // Pure see-through rounded lens UIView (no nested UIGlassEffect artifact box).
         pill = [[UIView alloc] init];
         pill.userInteractionEnabled = NO;
-        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
+        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+        pill.layer.borderWidth = 0.5;
+        pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
         pill.layer.cornerCurve = kCACornerCurveContinuous;
         pill.clipsToBounds = YES;
         objc_setAssociatedObject(bar, kXZTabBarPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -261,12 +262,20 @@ static CGRect xzOwnerCapsuleForButton(UIView *bar, UIView *btn) {
 static void xzPlacePillAtButton(UIView *bar, UIView *pill, UIView *btn, BOOL animated) {
     if (!bar || !pill || !btn || xzIsPlusButton(btn)) return;
     NSNumber *mid = objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey);
+    UIVisualEffectView *left = objc_getAssociatedObject(bar, kXZLeftGlassKey);
+    UIVisualEffectView *right = objc_getAssociatedObject(bar, kXZRightGlassKey);
     CGRect owner = xzOwnerCapsuleForButton(bar, btn);
     CGFloat targetY = mid ? mid.doubleValue : CGRectGetMidY(owner);
     CGRect bf = [btn convertRect:btn.bounds toView:bar];
     CGFloat pillH = 44.0;
-    CGFloat maxAllowedW = MAX(48.0, owner.size.width * 0.5 - 6.0);
-    CGFloat pillW = MIN(maxAllowedW, MAX(58.0, bf.size.width - 8.0));
+    // Uniform pill width derived from the smaller of Left/Right capsules so both ends match identically!
+    CGFloat refCapW = (left && right && !right.hidden)
+        ? MIN(left.frame.size.width, right.frame.size.width)
+        : (owner.size.width * 0.5);
+    CGFloat uniformW = (left && right && !right.hidden)
+        ? (refCapW * 0.5 - 6.0)
+        : (owner.size.width * 0.25 - 6.0);
+    CGFloat pillW = MAX(52.0, MIN(uniformW, 82.0));
     CGFloat minX = CGRectGetMinX(owner) + 4.0 + pillW * 0.5;
     CGFloat maxX = CGRectGetMaxX(owner) - 4.0 - pillW * 0.5;
     CGFloat targetX = MIN(maxX, MAX(minX, CGRectGetMidX(bf)));

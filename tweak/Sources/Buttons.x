@@ -588,6 +588,8 @@ static void xzForceGlassPill(UIView *view) {
     }
 }
 
+static BOOL gLoggedCommentBg;
+
 // Direct hook on TikTokCommentImpl.TextBgView (verified 404x40 in Debug Log!).
 %group XZCommentTextBg
 %hook _TtC17TikTokCommentImpl10TextBgView
@@ -602,7 +604,19 @@ static void xzForceGlassPill(UIView *view) {
 }
 - (void)layoutSubviews {
     %orig;
-    xzForceGlassPill((UIView *)self);
+    UIView *v = (UIView *)self;
+    xzForceGlassPill(v);
+    if (!gLoggedCommentBg && v.bounds.size.width > 50.0) {
+        gLoggedCommentBg = YES;
+        XZLog(@"forced glass on TextBgView %.0fx%.0f", v.bounds.size.width, v.bounds.size.height);
+    }
+}
+- (void)setBackgroundColor:(UIColor *)color {
+    if (XZPref(XZKeyGlass)) {
+        %orig(UIColor.clearColor);
+        return;
+    }
+    %orig;
 }
 %end
 %end
@@ -622,6 +636,13 @@ static void xzForceGlassPill(UIView *view) {
 - (void)layoutSubviews {
     %orig;
     xzForceGlassPill((UIView *)self);
+}
+- (void)setBackgroundColor:(UIColor *)color {
+    if (XZPref(XZKeyGlass)) {
+        %orig(UIColor.clearColor);
+        return;
+    }
+    %orig;
 }
 %end
 %end
