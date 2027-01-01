@@ -49,7 +49,7 @@ static BOOL xzAlreadyNativeGlass(UIView *view) {
 }
 
 static BOOL xzIsVisibleColor(UIColor *color) {
-    return color && CGColorGetAlpha(color.CGColor) >= 0.05;
+    return color && CGColorGetAlpha(color.CGColor) >= 0.03;
 }
 
 static UIColor *xzCaptureOriginalColor(UIView *view, UIView *glass) {
@@ -62,7 +62,7 @@ static UIColor *xzCaptureOriginalColor(UIView *view, UIView *glass) {
     // Check immediate full-size non-image/non-label backdrop subview.
     CGSize size = view.bounds.size;
     for (UIView *sub in view.subviews) {
-        if (sub == glass || sub.hidden || sub.alpha < 0.12) continue;
+        if (sub == glass || sub.hidden || sub.alpha < 0.05) continue;
         if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIImageView.class] || [sub isKindOfClass:UIControl.class]) {
             continue;
         }
@@ -647,10 +647,51 @@ static BOOL gLoggedCommentBg;
 %end
 %end
 
+static void xzForceCommentTextBgRecursive(UIView *node, NSInteger depth) {
+    if (!node || depth > 6 || !XZPref(XZKeyGlass)) return;
+    NSString *name = NSStringFromClass(node.class);
+    if ([name containsString:@"TextBgView"] || [name containsString:@"InputBgView"]) {
+        xzForceGlassPill(node);
+        return;
+    }
+    for (UIView *sub in node.subviews) {
+        if (sub.hidden || sub.alpha < 0.05) continue;
+        if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIImageView.class]) continue;
+        xzForceCommentTextBgRecursive(sub, depth + 1);
+    }
+}
+
+%group XZCommentInputViewCtrl
+%hook TTKCommentInputViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    UIView *v = ((UIViewController *)self).view;
+    xzForceCommentTextBgRecursive(v, 0);
+    xzGlassInputPillsSoon(v);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *v = ((UIViewController *)self).view;
+    xzForceCommentTextBgRecursive(v, 0);
+    xzGlassInputPills(v, 0);
+}
+%end
+%end
+
 %group XZCommentInputBar
 %hook _TtC17TikTokCommentImpl19TTKCommentInputView
-- (void)didMoveToWindow { %orig; xzGlassInputPillsSoon((UIView *)self); }
-- (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
+- (void)didMoveToWindow {
+    %orig;
+    UIView *v = (UIView *)self;
+    xzForceCommentTextBgRecursive(v, 0);
+    xzGlassInputPillsSoon(v);
+}
+- (void)layoutSubviews {
+    %orig;
+    UIView *v = (UIView *)self;
+    xzForceCommentTextBgRecursive(v, 0);
+    xzGlassInputPills(v, 0);
+}
 %end
 %end
 
@@ -758,6 +799,7 @@ static BOOL gLoggedCommentBg;
     if (NSClassFromString(@"AWEFeedTikBotButton")) %init(XZTacoBot);
     if (objc_getClass("_TtC17TikTokCommentImpl10TextBgView")) %init(XZCommentTextBg);
     if (NSClassFromString(@"AWEIMChatRoomBlurrableBackgroundView")) %init(XZIMBlurBg);
+    if (NSClassFromString(@"TTKCommentInputViewController")) %init(XZCommentInputViewCtrl);
     if (objc_getClass("_TtC17TikTokCommentImpl19TTKCommentInputView")) %init(XZCommentInputBar);
     if (NSClassFromString(@"TTKCommentInputTextView")) %init(XZCommentInputText);
     if (NSClassFromString(@"GBLCommentInputBarView")) %init(XZGBLCommentInput);

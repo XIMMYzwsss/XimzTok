@@ -224,12 +224,14 @@ static void xzCenterButtonFromSelf(UIView *btn) {
 static UIView *xzMakePillView(UIView *bar) {
     UIView *pill = objc_getAssociatedObject(bar, kXZTabBarPillKey);
     if (!pill) {
-        // Pure see-through rounded lens UIView (no nested UIGlassEffect artifact box).
+        // Fully transparent rounded lens rim (no foggy fill or nested UIGlassEffect artifact box).
         pill = [[UIView alloc] init];
         pill.userInteractionEnabled = NO;
-        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
-        pill.layer.borderWidth = 0.5;
-        pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        pill.backgroundColor = UIColor.clearColor;
+        pill.opaque = NO;
+        pill.layer.backgroundColor = UIColor.clearColor.CGColor;
+        pill.layer.borderWidth = 0.75;
+        pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
         pill.layer.cornerCurve = kCACornerCurveContinuous;
         pill.clipsToBounds = YES;
         objc_setAssociatedObject(bar, kXZTabBarPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

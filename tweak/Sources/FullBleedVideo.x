@@ -50,6 +50,56 @@
 %end
 %end
 
+static BOOL gLoggedPlayerStretch;
+
+static void xzExpandPlayerOnly(UIView *playerView) {
+    if (!XZPref(XZKeyFullBleedVideo) || !playerView || !playerView.window || !playerView.superview) return;
+    UIWindow *win = playerView.window;
+    CGSize ws = win.bounds.size;
+    if (ws.height < 500.0 || ws.width < 250.0) return;
+
+    CGRect inWin = [playerView.superview convertRect:playerView.frame toView:win];
+    // Only stretch full-width vertical feed player views that stop short at the tab bar (typically ~83pt gap).
+    if (inWin.size.width < ws.width * 0.90 || inWin.origin.y > 20.0) return;
+    CGFloat gap = ws.height - CGRectGetMaxY(inWin);
+    if (gap <= 10.0 || gap > 140.0) return;
+
+    // Allow the player view to render beneath the tab bar without resizing the cell or moving overlay controls.
+    UIView *walk = playerView.superview;
+    for (int i = 0; i < 4 && walk && walk != win; i++, walk = walk.superview) {
+        if (walk.clipsToBounds) walk.clipsToBounds = NO;
+    }
+
+    CGRect f = playerView.frame;
+    f.size.height += gap;
+    playerView.frame = f;
+    playerView.clipsToBounds = YES;
+
+    if (!gLoggedPlayerStretch) {
+        gLoggedPlayerStretch = YES;
+        XZLog(@"expanded %@ by +%.0fpt to %.0fx%.0f (win=%.0fx%.0f)",
+              NSStringFromClass(playerView.class), gap, f.size.width, f.size.height, ws.width, ws.height);
+    }
+}
+
+%group XZFeedPlayerContainerView
+%hook TTKFeedPlayerContainerView
+- (void)layoutSubviews {
+    %orig;
+    xzExpandPlayerOnly((UIView *)self);
+}
+%end
+%end
+
+%group XZAWEVideoPlayerView
+%hook AWEVideoPlayerView
+- (void)layoutSubviews {
+    %orig;
+    xzExpandPlayerOnly((UIView *)self);
+}
+%end
+%end
+
 // Ensure AVPlayerLayer fills smoothly behind the translucent glass tab bar without turning black
 // or moving any UI overlay controls.
 %hook AVPlayerLayer
@@ -68,5 +118,7 @@
     if (NSClassFromString(@"TTKFeedInteractionPlayerContainerElement")) { %init(XZFeedPlayerBottom); count++; }
     if (NSClassFromString(@"TTKRichContentPlayerViewController")) { %init(XZRichPlayerBottom); count++; }
     if (NSClassFromString(@"TTKStoryConfigImpl")) { %init(XZStoryBottomConfig); count++; }
+    if (NSClassFromString(@"TTKFeedPlayerContainerView")) { %init(XZFeedPlayerContainerView); count++; }
+    if (NSClassFromString(@"AWEVideoPlayerView")) { %init(XZAWEVideoPlayerView); count++; }
     XZLog(@"full-bleed video hooks installed: %d (enabled=%d)", count, XZPref(XZKeyFullBleedVideo));
 }
