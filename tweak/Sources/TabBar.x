@@ -146,39 +146,18 @@ static NSArray<UIView *> *xzRealTabButtons(UIView *bar, UIView *glass) {
     return result;
 }
 
-// Compute the actual visual bounds (union of visible UIImageView/UILabel subviews)
-// inside a tab button in bar coordinates so icons + labels land dead-center vertically.
-static CGRect xzVisualUnionInBar(UIView *node, UIView *bar) {
-    CGRect acc = CGRectNull;
-    for (UIView *sub in node.subviews) {
-        if (sub.hidden || sub.alpha < 0.05) continue;
-        if ([sub isKindOfClass:UIImageView.class] || [sub isKindOfClass:UILabel.class]) {
-            if (sub.bounds.size.width >= 4.0 && sub.bounds.size.height >= 4.0) {
-                CGRect r = [sub convertRect:sub.bounds toView:bar];
-                acc = CGRectIsNull(acc) ? r : CGRectUnion(acc, r);
-            }
-            continue;
-        }
-        CGRect inner = xzVisualUnionInBar(sub, bar);
-        if (!CGRectIsNull(inner)) {
-            acc = CGRectIsNull(acc) ? inner : CGRectUnion(acc, inner);
-        }
-    }
-    return acc;
-}
-
 static void xzCenterSingleButton(UIView *btn, UIView *bar, CGFloat glassMidY) {
     if (!btn || !bar || btn.hidden || btn.alpha < 0.05) return;
     if (btn.bounds.size.height < 16.0 || btn.bounds.size.width < 16.0) return;
 
-    // Measure without mutating transform so we never trigger a layoutSubviews loop!
+    // Use the button's own frame midpoint (subtracting current transform.ty so we
+    // never mutate transform during measurement and never overshoot on icon-only subviews).
     CGFloat currentTy = btn.transform.ty;
-    CGRect visual = xzVisualUnionInBar(btn, bar);
-    CGRect ref = !CGRectIsNull(visual) ? visual : [btn convertRect:btn.bounds toView:bar];
-    CGFloat unshiftedMidY = CGRectGetMidY(ref) - currentTy;
+    CGRect frame = [btn convertRect:btn.bounds toView:bar];
+    CGFloat unshiftedMidY = CGRectGetMidY(frame) - currentTy;
     CGFloat targetTy = glassMidY - unshiftedMidY;
-    if (targetTy < -36.0) targetTy = -36.0;
-    if (targetTy > 36.0) targetTy = 36.0;
+    if (targetTy < -24.0) targetTy = -24.0;
+    if (targetTy > 24.0) targetTy = 24.0;
     if (fabs(targetTy) <= 0.5) targetTy = 0.0;
 
     if (fabs(targetTy - currentTy) > 0.5) {

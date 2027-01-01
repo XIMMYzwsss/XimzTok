@@ -104,13 +104,31 @@ static void xzUpdateGlassTint(UIVisualEffectView *glass, UIColor *origColor) {
 
     CGFloat h = 0, s = 0, b = 0, a = 0;
     BOOL hasHSB = [origColor getHue:&h saturation:&s brightness:&b alpha:&a];
-    // Subtle color-matched translucent fill + crisp edge highlight.
-    CGFloat fillAlpha = (hasHSB && s > 0.35) ? 0.30 : (b > 0.7 ? 0.16 : 0.22);
-    glass.contentView.backgroundColor = [origColor colorWithAlphaComponent:fillAlpha];
+    // Keep contentView strictly clear so no muddy copy of the old background sits behind the glass.
+    glass.contentView.backgroundColor = UIColor.clearColor;
+    glass.backgroundColor = UIColor.clearColor;
+    glass.opaque = NO;
     glass.layer.borderWidth = 0.5;
     glass.layer.borderColor = (hasHSB && s > 0.35)
         ? [origColor colorWithAlphaComponent:0.55].CGColor
-        : [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        : [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+}
+
+static void xzClearBackdropSubviews(UIView *view, UIView *glass) {
+    CGSize size = view.bounds.size;
+    for (UIView *sub in view.subviews) {
+        if (sub == glass || sub.hidden) continue;
+        if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIImageView.class] || [sub isKindOfClass:UIControl.class]) {
+            continue;
+        }
+        if (sub.bounds.size.width >= size.width * 0.85 && sub.bounds.size.height >= size.height * 0.75) {
+            if (xzIsVisibleColor(sub.backgroundColor) || (sub.layer.backgroundColor && CGColorGetAlpha(sub.layer.backgroundColor) >= 0.12)) {
+                sub.backgroundColor = UIColor.clearColor;
+                sub.layer.backgroundColor = UIColor.clearColor.CGColor;
+                sub.opaque = NO;
+            }
+        }
+    }
 }
 
 static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
@@ -174,6 +192,10 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     view.layer.backgroundColor = UIColor.clearColor.CGColor;
     view.layer.borderWidth = 0;
     view.opaque = NO;
+    xzClearBackdropSubviews(view, glass);
+    if ([view isKindOfClass:UITextField.class]) {
+        ((UITextField *)view).borderStyle = UITextBorderStyleNone;
+    }
 
     NSString *clsName = NSStringFromClass(view.class);
     if (!gLoggedClasses) gLoggedClasses = [NSMutableSet set];
@@ -190,6 +212,30 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 - (void)layoutSubviews {
     %orig;
     xzApplyChromeGlass((UIView *)self, NO, NO);
+}
+- (void)setBackgroundColor:(UIColor *)color {
+    if (XZPref(XZKeyGlass) && xzIsVisibleColor(color) && !xzInsideExcludedArea(self)) {
+        UIColor *prev = objc_getAssociatedObject(self, kXZChromeTintColorKey);
+        BOOL changed = !prev || ![prev isEqual:color];
+        if (changed) {
+            objc_setAssociatedObject(self, kXZChromeTintColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        UIVisualEffectView *glass = objc_getAssociatedObject(self, kXZChromeGlassKey);
+        if (glass) {
+            if (changed) xzUpdateGlassTint(glass, color);
+            %orig(UIColor.clearColor);
+            return;
+        }
+    }
+    %orig;
+}
+%end
+
+// Text inputs (search boxes, comment input fields, login/form fields)
+%hook UITextField
+- (void)layoutSubviews {
+    %orig;
+    xzApplyChromeGlass((UIView *)self, NO, YES);
 }
 - (void)setBackgroundColor:(UIColor *)color {
     if (XZPref(XZKeyGlass) && xzIsVisibleColor(color) && !xzInsideExcludedArea(self)) {
@@ -410,6 +456,12 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 %end
 %end
 
+%group XZCommentInputBar
+%hook _TtC17TikTokCommentImpl19TTKCommentInputView
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+%end
+%end
+
 %ctor {
     %init;
     if (NSClassFromString(@"TUXNavBarIconButtonItemView")) %init(XZNavIcon);
@@ -445,4 +497,5 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (NSClassFromString(@"TTKCapCutEntranceButton")) %init(XZCapCutEnt);
     if (NSClassFromString(@"TTKAutoCutEntranceButton")) %init(XZAutoCutEnt);
     if (NSClassFromString(@"AWEFeedTikBotButton")) %init(XZTacoBot);
+    if (objc_getClass("_TtC17TikTokCommentImpl19TTKCommentInputView")) %init(XZCommentInputBar);
 }
