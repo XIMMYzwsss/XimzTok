@@ -302,20 +302,22 @@ static void xzUpdateTabBarGlass(UIView *bar) {
 }
 - (void)setCenter:(CGPoint)center {
     if (!gUpdatingTabBar && XZPref(XZKeyGlass)) {
-        UIView *bar = xzOwningRealBar((UIView *)self);
+        UIView *v = (UIView *)self;
+        UIView *bar = xzOwningRealBar(v);
         NSNumber *mid = bar ? objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey) : nil;
-        if (mid && self.bounds.size.height >= 16.0 && self.superview) {
-            center.y = xzTargetCenterYInSuperview((UIView *)self, bar, mid.doubleValue);
+        if (mid && v.bounds.size.height >= 16.0 && v.superview) {
+            center.y = xzTargetCenterYInSuperview(v, bar, mid.doubleValue);
         }
     }
     %orig(center);
 }
 - (void)setFrame:(CGRect)frame {
     if (!gUpdatingTabBar && XZPref(XZKeyGlass) && frame.size.height >= 16.0) {
-        UIView *bar = xzOwningRealBar((UIView *)self);
+        UIView *v = (UIView *)self;
+        UIView *bar = xzOwningRealBar(v);
         NSNumber *mid = bar ? objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey) : nil;
-        if (mid && self.superview) {
-            CGFloat targetMidY = xzTargetCenterYInSuperview((UIView *)self, bar, mid.doubleValue);
+        if (mid && v.superview) {
+            CGFloat targetMidY = xzTargetCenterYInSuperview(v, bar, mid.doubleValue);
             frame.origin.y = targetMidY - frame.size.height * 0.5;
         }
     }
@@ -332,20 +334,22 @@ static void xzUpdateTabBarGlass(UIView *bar) {
 }
 - (void)setCenter:(CGPoint)center {
     if (!gUpdatingTabBar && XZPref(XZKeyGlass)) {
-        UIView *bar = xzOwningRealBar((UIView *)self);
+        UIView *v = (UIView *)self;
+        UIView *bar = xzOwningRealBar(v);
         NSNumber *mid = bar ? objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey) : nil;
-        if (mid && self.bounds.size.height >= 16.0 && self.superview) {
-            center.y = xzTargetCenterYInSuperview((UIView *)self, bar, mid.doubleValue);
+        if (mid && v.bounds.size.height >= 16.0 && v.superview) {
+            center.y = xzTargetCenterYInSuperview(v, bar, mid.doubleValue);
         }
     }
     %orig(center);
 }
 - (void)setFrame:(CGRect)frame {
     if (!gUpdatingTabBar && XZPref(XZKeyGlass) && frame.size.height >= 16.0) {
-        UIView *bar = xzOwningRealBar((UIView *)self);
+        UIView *v = (UIView *)self;
+        UIView *bar = xzOwningRealBar(v);
         NSNumber *mid = bar ? objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey) : nil;
-        if (mid && self.superview) {
-            CGFloat targetMidY = xzTargetCenterYInSuperview((UIView *)self, bar, mid.doubleValue);
+        if (mid && v.superview) {
+            CGFloat targetMidY = xzTargetCenterYInSuperview(v, bar, mid.doubleValue);
             frame.origin.y = targetMidY - frame.size.height * 0.5;
         }
     }
