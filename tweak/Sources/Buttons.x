@@ -310,14 +310,18 @@ static UIView *xzSafeIvarView(id owner, NSString *key) {
     return nil;
 }
 
-// Find the single primary visible rounded pill inside an input bar container.
+// Find the actual rounded input pill INSIDE an input bar (never the outer full-width row!).
 // Searches up to depth 6 for deeply nested SwiftUI/component comment & DM bars,
 // and stops immediately after applying glass once so no double stacked glass appears.
 static BOOL xzGlassInputPills(UIView *root, NSInteger depth) {
     if (!root || depth > 6 || !XZPref(XZKeyGlass)) return NO;
     if (xzInsideExcludedArea(root) || xzHasAncestorGlass(root)) return NO;
     CGSize rs = root.bounds.size;
-    if (depth > 0 && rs.width >= 100.0 && rs.height >= 26.0 && rs.height <= 64.0) {
+    BOOL isRoundedOrField = root.layer.cornerRadius >= 8.0
+        || [root isKindOfClass:UITextField.class]
+        || [root isKindOfClass:UITextView.class];
+    BOOL isFullWidthOuterRow = root.superview && rs.width >= root.superview.bounds.size.width * 0.96 && root.layer.cornerRadius < 8.0;
+    if (depth > 0 && !isFullWidthOuterRow && isRoundedOrField && rs.width >= 90.0 && rs.height >= 26.0 && rs.height <= 64.0) {
         UIColor *bg = xzCaptureOriginalColor(root, objc_getAssociatedObject(root, kXZChromeGlassKey));
         if (xzIsVisibleColor(bg)) {
             xzApplyChromeGlass(root, NO, YES);
@@ -332,6 +336,16 @@ static BOOL xzGlassInputPills(UIView *root, NSInteger depth) {
         if (xzGlassInputPills(sub, depth + 1)) return YES;
     }
     return NO;
+}
+
+static void xzGlassInputPillsSoon(UIView *view) {
+    if (!view || !XZPref(XZKeyGlass)) return;
+    xzGlassInputPills(view, 0);
+    __weak UIView *weakView = view;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *v = weakView;
+        if (v && v.window) xzGlassInputPills(v, 0);
+    });
 }
 
 // Search bars — target the REAL inner pill ivars found in MusicallyCore 48.3.0!
@@ -522,7 +536,7 @@ static BOOL xzGlassInputPills(UIView *root, NSInteger depth) {
 
 %group XZCommentInputBar
 %hook _TtC17TikTokCommentImpl19TTKCommentInputView
-- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
+- (void)didMoveToWindow { %orig; xzGlassInputPillsSoon((UIView *)self); }
 - (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
 %end
 %end
@@ -540,7 +554,7 @@ static BOOL xzGlassInputPills(UIView *root, NSInteger depth) {
     %orig;
     UIView *bg = xzSafeIvarView(self, @"_inputBackgroundView");
     if (bg) xzApplyChromeGlass(bg, NO, YES);
-    else xzGlassInputPills((UIView *)self, 0);
+    else xzGlassInputPillsSoon((UIView *)self);
 }
 - (void)layoutSubviews {
     %orig;
@@ -553,14 +567,14 @@ static BOOL xzGlassInputPills(UIView *root, NSInteger depth) {
 
 %group XZGBLStarCommentInput
 %hook GBLStarCommentInputView
-- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
+- (void)didMoveToWindow { %orig; xzGlassInputPillsSoon((UIView *)self); }
 - (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
 %end
 %end
 
 %group XZBulletinCommentInput
 %hook _TtC16TikTokNoticeImpl29BulletinBoardCommentInputView
-- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
+- (void)didMoveToWindow { %orig; xzGlassInputPillsSoon((UIView *)self); }
 - (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
 %end
 %end
@@ -568,14 +582,14 @@ static BOOL xzGlassInputPills(UIView *root, NSInteger depth) {
 // DM / messaging input bars (exact Swift class names from MusicallyCore 48.3.0)
 %group XZIMChatInputContainer
 %hook _TtC17TikTokIMImplSwift27ChatInputPlainContainerView
-- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
+- (void)didMoveToWindow { %orig; xzGlassInputPillsSoon((UIView *)self); }
 - (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
 %end
 %end
 
 %group XZIMChatInputStage
 %hook _TtC17TikTokIMImplSwift18ChatInputStageView
-- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
+- (void)didMoveToWindow { %orig; xzGlassInputPillsSoon((UIView *)self); }
 - (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
 %end
 %end

@@ -229,9 +229,9 @@ static UIVisualEffectView *xzMakeGlassPane(UIView *bar, const void *key, BOOL is
         pane.userInteractionEnabled = NO;
         pane.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         if (isPill) {
-            pane.contentView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-            pane.layer.borderWidth = 0.6;
-            pane.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+            // Native iOS 26 / VexoraIOS-style bright frosted glass lens — no harsh outline border.
+            pane.contentView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
+            pane.layer.borderWidth = 0.0;
         } else {
             pane.contentView.backgroundColor = UIColor.clearColor;
             pane.layer.borderWidth = 0.5;
@@ -247,8 +247,8 @@ static void xzPlacePillAtButton(UIView *bar, UIView *pill, UIView *btn, BOOL ani
     NSNumber *mid = objc_getAssociatedObject(bar, kXZTabBarTargetMidYKey);
     CGFloat targetY = mid ? mid.doubleValue : 36.5;
     CGRect bf = [btn convertRect:btn.bounds toView:bar];
-    CGFloat pillH = 44.0;
-    CGFloat pillW = MIN(MAX(62.0, bf.size.width - 8.0), 86.0);
+    CGFloat pillH = 46.0;
+    CGFloat pillW = MIN(MAX(64.0, bf.size.width - 6.0), 86.0);
     CGFloat targetX = CGRectGetMidX(bf);
     void (^apply)(void) = ^{
         pill.transform = CGAffineTransformIdentity;
@@ -382,34 +382,44 @@ static void xzUpdateTabBarGlass(UIView *bar) {
             }
         }
 
-        // Compute the 3 separate glass frames: [Home|Shop]  [+]  [Inbox|Profile]
-        CGFloat margin = 10.0;
+        BOOL isSplit = [XZStringPref(XZKeyTabBarStyle) isEqualToString:@"split"];
+        CGFloat margin = 12.0;
         CGFloat gap = 10.0;
         CGFloat plusSize = capsuleHeight; // 52x52 circle
         CGFloat centerMidX = size.width * 0.5;
         if (plusBtn && plusBtn.bounds.size.width >= 16.0) {
             centerMidX = CGRectGetMidX([plusBtn convertRect:plusBtn.bounds toView:bar]);
         }
-        CGRect plusRect = CGRectMake(centerMidX - plusSize * 0.5, targetY, plusSize, plusSize);
-        CGRect leftRect = CGRectMake(margin, targetY, MAX(96.0, CGRectGetMinX(plusRect) - gap - margin), capsuleHeight);
-        CGFloat rightX = CGRectGetMaxX(plusRect) + gap;
-        CGRect rightRect = CGRectMake(rightX, targetY, MAX(96.0, size.width - margin - rightX), capsuleHeight);
 
-        NSString *frameSig = [NSString stringWithFormat:@"%.0f,%.0f,%.0f,%.0f,%.0f",
-                              leftRect.size.width, plusRect.origin.x, rightRect.origin.x, rightRect.size.width, targetY];
+        CGRect leftRect, plusRect, rightRect;
+        if (isSplit) {
+            plusRect = CGRectMake(centerMidX - plusSize * 0.5, targetY, plusSize, plusSize);
+            leftRect = CGRectMake(margin, targetY, MAX(96.0, CGRectGetMinX(plusRect) - gap - margin), capsuleHeight);
+            CGFloat rightX = CGRectGetMaxX(plusRect) + gap;
+            rightRect = CGRectMake(rightX, targetY, MAX(96.0, size.width - margin - rightX), capsuleHeight);
+        } else {
+            leftRect = CGRectMake(margin, targetY, MAX(120.0, size.width - margin * 2.0), capsuleHeight);
+            plusRect = CGRectZero;
+            rightRect = CGRectZero;
+        }
+
+        NSString *frameSig = [NSString stringWithFormat:@"%d:%.0f,%.0f,%.0f,%.0f,%.0f",
+                              isSplit, leftRect.size.width, plusRect.origin.x, rightRect.origin.x, rightRect.size.width, targetY];
         NSString *prevSig = objc_getAssociatedObject(bar, kXZTabBarLastFramesKey);
         if (!prevSig || ![prevSig isEqualToString:frameSig]) {
             leftGlass.frame = leftRect;
             XZShapeGlass(leftGlass, capsuleHeight * 0.5, YES);
-            plusGlass.frame = plusRect;
-            XZShapeGlass(plusGlass, plusSize * 0.5, YES);
-            rightGlass.frame = rightRect;
-            XZShapeGlass(rightGlass, capsuleHeight * 0.5, YES);
+            if (isSplit) {
+                plusGlass.frame = plusRect;
+                XZShapeGlass(plusGlass, plusSize * 0.5, YES);
+                rightGlass.frame = rightRect;
+                XZShapeGlass(rightGlass, capsuleHeight * 0.5, YES);
+            }
             objc_setAssociatedObject(bar, kXZTabBarLastFramesKey, frameSig, OBJC_ASSOCIATION_COPY_NONATOMIC);
         }
         leftGlass.hidden = NO;
-        plusGlass.hidden = !plusBtn;
-        rightGlass.hidden = NO;
+        plusGlass.hidden = !isSplit || !plusBtn;
+        rightGlass.hidden = !isSplit;
 
         // Attach pan gesture spanning Left -> Plus -> Right so the pill drags across all 4 nav tabs.
         if (!objc_getAssociatedObject(bar, kXZTabBarPanKey)) {

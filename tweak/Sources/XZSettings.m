@@ -120,6 +120,7 @@ void XZPresentSettings(void) {
           @"footer": @"All changes take full effect after restarting TikTok.",
           @"rows": @[
               @{@"t": @"Liquid glass", @"d": @"Tab bar, search, comments, DMs and buttons", @"k": XZKeyGlass},
+              @{@"t": @"Tab bar style", @"d": @"Default single bar or split 3-piece layout", @"k": XZKeyTabBarStyle, @"kind": @"picker"},
               @{@"t": @"Full-screen video", @"d": @"Stretch videos down under the tab bar", @"k": XZKeyFullBleedVideo},
               @{@"t": @"Block ads", @"d": @"Hide splash, feed, comment and profile ads", @"k": XZKeyHideAds},
               @{@"t": @"OLED black", @"d": @"Turn dark grey and navy surfaces pure black", @"k": XZKeyOLED},
@@ -213,8 +214,40 @@ void XZPresentSettings(void) {
     cell.detailTextLabel.text = row[@"d"];
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
 
-    UISwitch *toggle = [[UISwitch alloc] init];
     NSString *key = row[@"k"];
+    if ([row[@"kind"] isEqualToString:@"picker"]) {
+        NSString *current = XZStringPref(key);
+        BOOL isSplit = [current isEqualToString:@"split"];
+        UIButton *dropdown = [UIButton buttonWithType:UIButtonTypeSystem];
+        [dropdown setTitle:(isSplit ? @"Split ▾" : @"Default ▾") forState:UIControlStateNormal];
+        dropdown.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+        [dropdown sizeToFit];
+        dropdown.showsMenuAsPrimaryAction = YES;
+        __weak typeof(self) weakSelf = self;
+        UIAction *splitAction = [UIAction actionWithTitle:@"Split (Home+Shop | + | Inbox+Profile)"
+                                                    image:nil
+                                               identifier:nil
+                                                  handler:^(__kindof UIAction *action) {
+            XZSetStringPref(XZKeyTabBarStyle, @"split");
+            [weakSelf.tableView reloadData];
+            [weakSelf promptRestart];
+        }];
+        splitAction.state = isSplit ? UIMenuElementStateOn : UIMenuElementStateOff;
+        UIAction *defaultAction = [UIAction actionWithTitle:@"Default (Single bar)"
+                                                      image:nil
+                                                 identifier:nil
+                                                    handler:^(__kindof UIAction *action) {
+            XZSetStringPref(XZKeyTabBarStyle, @"default");
+            [weakSelf.tableView reloadData];
+            [weakSelf promptRestart];
+        }];
+        defaultAction.state = !isSplit ? UIMenuElementStateOn : UIMenuElementStateOff;
+        dropdown.menu = [UIMenu menuWithTitle:@"Tab bar style" children:@[splitAction, defaultAction]];
+        cell.accessoryView = dropdown;
+        return cell;
+    }
+
+    UISwitch *toggle = [[UISwitch alloc] init];
     toggle.on = XZPref(key);
     toggle.accessibilityIdentifier = key;
     [toggle addTarget:self action:@selector(toggled:) forControlEvents:UIControlEventValueChanged];
