@@ -131,6 +131,16 @@ static void xzClearBackdropSubviews(UIView *view, UIView *glass) {
     }
 }
 
+// Prevent ever stacking a second liquid glass capsule inside an ancestor that already has glass.
+static BOOL xzHasAncestorGlass(UIView *view) {
+    for (UIView *walk = view.superview; walk; walk = walk.superview) {
+        if (objc_getAssociatedObject(walk, kXZChromeGlassKey)) return YES;
+        NSString *name = NSStringFromClass(walk.class);
+        if ([name containsString:@"LiquidGlass"] || [name isEqualToString:@"TTKTabBar"]) return YES;
+    }
+    return NO;
+}
+
 static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (!view || !view.window || view.hidden || view.alpha < 0.05) return;
     if (xzInsideExcludedArea(view)) return;
@@ -141,7 +151,7 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
         return;
     }
 
-    if (!glass && xzAlreadyNativeGlass(view)) return;
+    if (!glass && (xzAlreadyNativeGlass(view) || xzHasAncestorGlass(view))) return;
 
     CGSize size = view.bounds.size;
     if (size.width < 26 || size.height < 26) return;
@@ -281,29 +291,27 @@ static UIView *xzSafeIvarView(id owner, NSString *key) {
     return nil;
 }
 
-// Find the actual visible rounded pill inside a comment input bar container.
-static void xzGlassInputPills(UIView *root, NSInteger depth) {
-    if (!root || depth > 2 || !XZPref(XZKeyGlass)) return;
+// Find the single primary visible rounded pill inside an input bar container.
+// Stops immediately after applying glass once so no double stacked glass appears.
+static BOOL xzGlassInputPills(UIView *root, NSInteger depth) {
+    if (!root || depth > 3 || !XZPref(XZKeyGlass)) return NO;
+    if (xzInsideExcludedArea(root) || xzHasAncestorGlass(root)) return NO;
     CGSize rs = root.bounds.size;
-    if (rs.width >= 100.0 && rs.height >= 28.0 && rs.height <= 56.0 && xzIsVisibleColor(root.backgroundColor)) {
-        xzApplyChromeGlass(root, NO, YES);
-        return;
+    if (depth > 0 && rs.width >= 100.0 && rs.height >= 28.0 && rs.height <= 56.0) {
+        UIColor *bg = xzCaptureOriginalColor(root, objc_getAssociatedObject(root, kXZChromeGlassKey));
+        if (xzIsVisibleColor(bg)) {
+            xzApplyChromeGlass(root, NO, YES);
+            return YES;
+        }
     }
     for (UIView *sub in root.subviews) {
         if (sub.hidden || sub.alpha < 0.05) continue;
         if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIImageView.class] || [sub isKindOfClass:UIVisualEffectView.class]) {
             continue;
         }
-        CGSize s = sub.bounds.size;
-        if (s.width >= 100.0 && s.height >= 28.0 && s.height <= 56.0) {
-            UIColor *bg = xzCaptureOriginalColor(sub, objc_getAssociatedObject(sub, kXZChromeGlassKey));
-            if (xzIsVisibleColor(bg)) {
-                xzApplyChromeGlass(sub, NO, YES);
-                continue;
-            }
-        }
-        xzGlassInputPills(sub, depth + 1);
+        if (xzGlassInputPills(sub, depth + 1)) return YES;
     }
+    return NO;
 }
 
 // Search bars — target the REAL inner pill ivars found in MusicallyCore 48.3.0!
@@ -494,18 +502,26 @@ static void xzGlassInputPills(UIView *root, NSInteger depth) {
 
 %group XZCommentInputBar
 %hook _TtC17TikTokCommentImpl19TTKCommentInputView
+- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
 - (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
 %end
 %end
 
 %group XZCommentInputText
 %hook TTKCommentInputTextView
+- (void)didMoveToWindow { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
 - (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
 %end
 %end
 
 %group XZGBLCommentInput
 %hook GBLCommentInputBarView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *bg = xzSafeIvarView(self, @"_inputBackgroundView");
+    if (bg) xzApplyChromeGlass(bg, NO, YES);
+    else xzGlassInputPills((UIView *)self, 0);
+}
 - (void)layoutSubviews {
     %orig;
     UIView *bg = xzSafeIvarView(self, @"_inputBackgroundView");
@@ -517,12 +533,43 @@ static void xzGlassInputPills(UIView *root, NSInteger depth) {
 
 %group XZGBLStarCommentInput
 %hook GBLStarCommentInputView
+- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
 - (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
 %end
 %end
 
 %group XZBulletinCommentInput
 %hook _TtC16TikTokNoticeImpl29BulletinBoardCommentInputView
+- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
+- (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
+%end
+%end
+
+// DM / messaging input bars (exact Swift class names from MusicallyCore 48.3.0)
+%group XZIMChatInputContainer
+%hook _TtC17TikTokIMImplSwift27ChatInputPlainContainerView
+- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
+- (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
+%end
+%end
+
+%group XZIMChatInputStage
+%hook _TtC17TikTokIMImplSwift18ChatInputStageView
+- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
+- (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
+%end
+%end
+
+%group XZIMChatInputText
+%hook _TtC17TikTokIMImplSwiftP33_0440A4F47D4EC7CA59C3FD900FF502E217ChatInputTextView
+- (void)didMoveToWindow { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, YES); }
+%end
+%end
+
+%group XZIMShareCommentInput
+%hook AWEIMShareAndForwardInputCommentView
+- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
 - (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
 %end
 %end
@@ -567,4 +614,8 @@ static void xzGlassInputPills(UIView *root, NSInteger depth) {
     if (NSClassFromString(@"GBLCommentInputBarView")) %init(XZGBLCommentInput);
     if (NSClassFromString(@"GBLStarCommentInputView")) %init(XZGBLStarCommentInput);
     if (objc_getClass("_TtC16TikTokNoticeImpl29BulletinBoardCommentInputView")) %init(XZBulletinCommentInput);
+    if (objc_getClass("_TtC17TikTokIMImplSwift27ChatInputPlainContainerView")) %init(XZIMChatInputContainer);
+    if (objc_getClass("_TtC17TikTokIMImplSwift18ChatInputStageView")) %init(XZIMChatInputStage);
+    if (objc_getClass("_TtC17TikTokIMImplSwiftP33_0440A4F47D4EC7CA59C3FD900FF502E217ChatInputTextView")) %init(XZIMChatInputText);
+    if (NSClassFromString(@"AWEIMShareAndForwardInputCommentView")) %init(XZIMShareCommentInput);
 }

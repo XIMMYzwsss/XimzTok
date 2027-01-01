@@ -119,7 +119,8 @@ void XZPresentSettings(void) {
         @{@"title": @"Features",
           @"footer": @"All changes take full effect after restarting TikTok.",
           @"rows": @[
-              @{@"t": @"Liquid glass", @"d": @"Tab bar, search, nav and backgrounded buttons", @"k": XZKeyGlass},
+              @{@"t": @"Liquid glass", @"d": @"Tab bar, search, comments, DMs and buttons", @"k": XZKeyGlass},
+              @{@"t": @"Full-screen video", @"d": @"Stretch videos down under the tab bar", @"k": XZKeyFullBleedVideo},
               @{@"t": @"Block ads", @"d": @"Hide splash, feed, comment and profile ads", @"k": XZKeyHideAds},
               @{@"t": @"OLED black", @"d": @"Turn dark grey and navy surfaces pure black", @"k": XZKeyOLED},
           ]},
