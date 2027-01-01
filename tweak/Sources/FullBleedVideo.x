@@ -6,16 +6,22 @@
 #import "XZPrefs.h"
 #import "XZLog.h"
 
-// Full-screen video & instant swipeable photo-carousel expansion for TikTok 48.3.0:
-//   - Eliminates the black bottom gradient via TTKPlayInteractionBackgroundView._disablesBottomGradient
-//     (_bottomLayer / _midLayer / _fullscreenNewView) and PhotoModeFoldVerticalBottomBlurView.
-//   - AspectFill-scales 9:16 (428x761) and all portrait videos to full 428x926 so they are NEVER
-//     pulled down with a black bar at the top.
-//   - Pre-expands AWEPlayPhotoAlbumViewController during cell preload and syncs active cell clipping
-//     on every AWENewFeedTableView scroll tick for 0.000s instant photo full-screen!
-//   - Strictly guards all UIKit property writes inside layoutSubviews to avoid iOS 26+
-//     ObservationTracking layout loops.
+// Full-screen & centered video + swipeable photo-carousel layout for TikTok 48.3.0:
+//   1. FREEZE FIX (TikTok-2027-01-01-224029.ips): NEVER mutates any UIViewController.view.frame,
+//      UICollectionView.frame, or UICollectionViewCell.frame (which triggered an infinite UIKit
+//      -[UIViewController _updateContentOverlayInsetsFromParentIfNecessary] loop). Instead, keeps
+//      child VC / collection views at native frames with clipsToBounds=NO and frames plain
+//      UIImageView / TTPlayerView render surfaces directly across the 0..winHeight viewport.
+//   2. ALL VIDEO PLAYERS: Hooks AWEPlayVideoPlayerControllerBackgroundView, TTKFeedPlayerContainerView,
+//      IESVideoPlayerHostView, TTKMediaPlayerContainerView, TTVideoEnginePlayerViewWrapper, and
+//      TTPlayerView (-layoutSubviews / -updateVideoFrame / -_updateVideoFrame / -updateForAlignMode:).
+//   3. SMART ASPECT RATIO CENTERING (Videos & Photos):
+//      - Tall portrait media (height / width >= 1.45, e.g. 2:3, 9:16, 9:19.5): uniformly AspectFill
+//        across full screen (0..winHeight) and center — zero distortion, zero top/bottom black bars.
+//      - Smaller aspect ratio media (height / width < 1.45, e.g. 4:5, 3:4, 1:1, 4:3, 16:9): do NOT
+//        zoom/stretch; fit width and center vertically in the full screen (midY = winHeight * 0.5).
 
+static const CGFloat kXZFullscreenMinPortraitAspect = 1.45;
 static BOOL gExpandingVideo;
 static BOOL gLoggedVideoExpand;
 static BOOL gLoggedPhotoExpand;
@@ -40,6 +46,31 @@ static CALayer *xzIvarLayer(id obj, NSString *name) {
     return nil;
 }
 
+static CGSize xzReadTTPlayerVideoSize(UIView *ttPlayerView) {
+    if (!ttPlayerView) return CGSizeZero;
+    Ivar iv = class_getInstanceVariable(ttPlayerView.class, "_previousValidVideoSize");
+    if (!iv) return CGSizeZero;
+    ptrdiff_t off = ivar_getOffset(iv);
+    if (off <= 0) return CGSizeZero;
+    CGSize sz = CGSizeZero;
+    memcpy(&sz, ((const uint8_t *)(__bridge const void *)ttPlayerView) + off, sizeof(CGSize));
+    if (!isfinite(sz.width) || !isfinite(sz.height) || sz.width < 2.0 || sz.height < 2.0) {
+        return CGSizeZero;
+    }
+    return sz;
+}
+
+static void xzSetFrameIfNeeded(UIView *v, CGRect desired) {
+    if (!v) return;
+    CGRect cur = v.frame;
+    if (fabs(cur.origin.x - desired.origin.x) > 0.5
+        || fabs(cur.origin.y - desired.origin.y) > 0.5
+        || fabs(cur.size.width - desired.size.width) > 0.5
+        || fabs(cur.size.height - desired.size.height) > 0.5) {
+        v.frame = desired;
+    }
+}
+
 static void xzHideViewIfNeeded(UIView *v) {
     if (!v) return;
     if (!v.hidden) v.hidden = YES;
@@ -50,6 +81,41 @@ static void xzHideLayerIfNeeded(CALayer *ly) {
     if (!ly) return;
     if (!ly.hidden) ly.hidden = YES;
     if (ly.opacity > 0.001f) ly.opacity = 0.0f;
+}
+
+// Compute the centered full-screen or centered aspect-fit frame for media with aspect = mh / mw
+// inside full screen viewport (W x H):
+//   - aspect >= 1.45 (tall portrait 2:3, 9:16, etc.): uniform AspectFill to (W x H), centered.
+//   - aspect <  1.45 (4:5, 3:4, 1:1, 4:3, 16:9): keep unscaled AspectFit width W, centered at H * 0.5.
+static CGRect xzTargetMediaFrameForAspect(CGFloat aspect, CGSize screenSize) {
+    CGFloat W = screenSize.width;
+    CGFloat H = screenSize.height;
+    if (!isfinite(aspect) || aspect <= 0.05 || W < 100.0 || H < 100.0) {
+        return CGRectMake(0.0, 0.0, W, H);
+    }
+    if (aspect >= kXZFullscreenMinPortraitAspect) {
+        // Uniform scale so neither axis is ever stretched disproportionately
+        CGFloat baseW = W;
+        CGFloat baseH = W * aspect;
+        CGFloat scale = MAX(W / baseW, H / baseH);
+        CGFloat newW = ceil(baseW * scale);
+        CGFloat newH = ceil(baseH * scale);
+        return CGRectMake(floor((W - newW) * 0.5),
+                          floor((H - newH) * 0.5),
+                          newW,
+                          newH);
+    } else {
+        CGFloat fitW = W;
+        CGFloat fitH = round(W * aspect);
+        if (fitH > H) {
+            fitH = H;
+            fitW = round(H / aspect);
+        }
+        return CGRectMake(floor((W - fitW) * 0.5),
+                          floor((H - fitH) * 0.5),
+                          fitW,
+                          fitH);
+    }
 }
 
 static BOOL xzHasInteractiveOrTextContent(UIView *view, NSInteger depth) {
@@ -76,6 +142,7 @@ static void xzHideBottomGradientsRecursive(UIView *node, UIView *cellRoot, CGSiz
         if ([cls containsString:@"VideoPlayer"]
             || [cls containsString:@"PhotoAlbum"]
             || [cls containsString:@"MediaPlayer"]
+            || [cls containsString:@"TTPlayer"]
             || [cls hasPrefix:@"XZ"]) {
             continue;
         }
@@ -139,6 +206,35 @@ static void xzHideBottomGradientsRecursive(UIView *node, UIView *cellRoot, CGSiz
     }
 }
 
+// Verify that `view` lives inside a main full-width feed table cell (height = winHeight - tabBarGap),
+// NEVER inside profile grid thumbnails, PiP, Stories bubbles, or Live preview cards!
+static UIView *xzFindFeedCellRoot(UIView *view, CGSize *outScreenSize) {
+    if (!view || !view.window) return nil;
+    UIWindow *win = view.window;
+    CGSize ws = win.bounds.size;
+    if (ws.height < 500.0 || ws.width < 250.0) return nil;
+
+    UIView *feedTableCell = nil;
+    UIView *cellHeightHost = nil;
+    for (UIView *w = view.superview; w && w != win; w = w.superview) {
+        if ([w isKindOfClass:UITableViewCell.class]) {
+            CGSize ts = w.bounds.size;
+            if (ts.width >= ws.width * 0.90 && ts.height >= ws.height - 150.0 && ts.height <= ws.height + 2.0) {
+                feedTableCell = w;
+                break;
+            }
+            return nil;
+        }
+        CGSize bs = w.bounds.size;
+        if (!cellHeightHost && bs.width >= ws.width * 0.90 && bs.height >= ws.height - 150.0 && bs.height < ws.height - 10.0) {
+            cellHeightHost = w;
+        }
+    }
+    if (!feedTableCell) return nil;
+    if (outScreenSize) *outScreenSize = CGSizeMake(feedTableCell.bounds.size.width, ws.height);
+    return cellHeightHost ?: feedTableCell;
+}
+
 static int xzUnclipContainersAboveTable(UIView *startView, UIWindow *win, BOOL isActiveCell) {
     int unclipped = 0;
     for (UIView *w = startView; w && w != win; w = w.superview) {
@@ -151,14 +247,12 @@ static int xzUnclipContainersAboveTable(UIView *startView, UIWindow *win, BOOL i
                 UIView *cv = ((UITableViewCell *)w).contentView;
                 if (cv && cv.clipsToBounds) { cv.clipsToBounds = NO; cv.layer.masksToBounds = NO; }
             } else {
-                // Keep preloaded offscreen cells clipped & below active cell until scrolled onto screen!
                 if (!w.clipsToBounds) { w.clipsToBounds = YES; w.layer.masksToBounds = YES; }
                 if (w.layer.zPosition != 0.0) w.layer.zPosition = 0.0;
             }
             continue;
         }
-        // Only unclip the table view and upper containers, or cell-internal wrappers of an active cell
-        BOOL aboveOrIsTable = [w isKindOfClass:UITableView.class] || [w isKindOfClass:UIScrollView.class];
+        BOOL aboveOrIsTable = [w isKindOfClass:UITableView.class];
         if (isActiveCell || aboveOrIsTable) {
             if (w.clipsToBounds) {
                 w.clipsToBounds = NO;
@@ -170,196 +264,287 @@ static int xzUnclipContainersAboveTable(UIView *startView, UIWindow *win, BOOL i
     return unclipped;
 }
 
-static void xzScaleInnerVideoFrameToFill(UIView *videoView, CGSize targetSize, CGFloat origCellHeight) {
-    if (!videoView || targetSize.width < 100.0 || targetSize.height < 100.0) return;
-    CGRect vf = videoView.frame;
-    if (vf.size.width < 80.0 || vf.size.height < 80.0) return;
+// Layout the actual Metal / AV output surface inside TTPlayerView using true aspect ratio:
+//   - Portrait (>= 1.45): full-screen uniform AspectFill (0..926), centered.
+//   - Smaller aspect (< 1.45): unscaled AspectFit, centered vertically in (0..926).
+static void xzLayoutTTPlayerViewSurface(UIView *ttPlayerView, CGSize screenSize) {
+    if (!ttPlayerView || screenSize.width < 100.0 || screenSize.height < 100.0) return;
+    CGRect fullBounds = CGRectMake(0.0, 0.0, screenSize.width, screenSize.height);
+    xzSetFrameIfNeeded(ttPlayerView, fullBounds);
+    if (!ttPlayerView.clipsToBounds) ttPlayerView.clipsToBounds = YES;
 
-    // ANY portrait/vertical video (e.g. 9:16 = 428x761, 4:5, etc. where height > width * 1.08):
-    // True AspectFill to targetSize (428x926) from y=0 to y=926 — eliminates the black bar at the top!
-    if (vf.size.height > vf.size.width * 1.08) {
-        CGFloat scale = MAX(targetSize.width / vf.size.width, targetSize.height / vf.size.height);
-        CGFloat newW = ceil(vf.size.width * scale);
-        CGFloat newH = ceil(vf.size.height * scale);
-        CGRect desired = CGRectMake(floor((targetSize.width - newW) * 0.5),
-                                    floor((targetSize.height - newH) * 0.5),
-                                    newW, newH);
-        if (fabs(vf.origin.x - desired.origin.x) > 0.5
-            || fabs(vf.origin.y - desired.origin.y) > 0.5
-            || fabs(vf.size.width - desired.size.width) > 0.5
-            || fabs(vf.size.height - desired.size.height) > 0.5) {
-            videoView.frame = desired;
-        }
-    } else if (origCellHeight > 400.0 && origCellHeight < targetSize.height - 10.0) {
-        // Horizontal 16:9 / square 1:1 video: keep centered in the original visible viewport
-        // (y = origCellHeight * 0.5) so expanding bgView to 926 doesn't pull it downward!
-        CGFloat desiredY = floor((origCellHeight - vf.size.height) * 0.5);
-        if (desiredY >= 0.0 && fabs(vf.origin.y - desiredY) > 1.0 && fabs(CGRectGetMidY(vf) - targetSize.height * 0.5) < 8.0) {
-            CGRect fixed = vf;
-            fixed.origin.y = desiredY;
-            videoView.frame = fixed;
+    UIView *renderView = xzIvarView(ttPlayerView, @"_view") ?: xzIvarView(ttPlayerView, @"_outputView");
+    if (!renderView) {
+        for (UIView *sub in ttPlayerView.subviews) {
+            if (sub.bounds.size.width >= 60.0 && sub.bounds.size.height >= 60.0) {
+                renderView = sub;
+                break;
+            }
         }
     }
+    if (!renderView) return;
 
-    CGRect curBounds = videoView.bounds;
-    for (CALayer *sub in videoView.layer.sublayers) {
-        if (sub.bounds.size.width >= 80.0 && !CGSizeEqualToSize(sub.frame.size, curBounds.size)) {
-            if (fabs(sub.bounds.size.width - vf.size.width) < 2.0 && fabs(sub.bounds.size.height - vf.size.height) < 2.0) {
-                sub.frame = curBounds;
-            }
+    CGFloat aspect = 0.0;
+    CGRect rf = renderView.frame;
+    // Prefer renderView's own aspect ratio first because TTPlayerView._updateVideoFrame already
+    // accounts for stream rotation (90/270 deg metadata) when computing renderView.frame!
+    if (rf.size.width >= 40.0 && rf.size.height >= 40.0) {
+        // Guard against a raw uninitialized full-container frame before first video size arrives
+        BOOL looksUninitializedContainer = (fabs(rf.size.width - screenSize.width) < 1.5
+            && (fabs(rf.size.height - screenSize.height) < 1.5 || fabs(rf.size.height - (screenSize.height - 83.0)) < 4.0));
+        if (!looksUninitializedContainer) {
+            aspect = rf.size.height / rf.size.width;
+        }
+    }
+    if (aspect <= 0.05) {
+        CGSize raw = xzReadTTPlayerVideoSize(ttPlayerView);
+        if (raw.width > 1.0 && raw.height > 1.0) {
+            aspect = raw.height / raw.width;
+        } else if (rf.size.width >= 40.0 && rf.size.height >= 40.0) {
+            aspect = rf.size.height / rf.size.width;
+        }
+    }
+    if (aspect <= 0.05) return;
+
+    CGRect desired = xzTargetMediaFrameForAspect(aspect, screenSize);
+    xzSetFrameIfNeeded(renderView, desired);
+
+    UIView *alpha3D = xzIvarView(ttPlayerView, @"_alpha3DView");
+    if (alpha3D && !alpha3D.hidden) {
+        xzSetFrameIfNeeded(alpha3D, desired);
+    }
+}
+
+static void xzLayoutCoverImageView(UIImageView *cover, CGSize screenSize) {
+    if (!cover || ![cover isKindOfClass:UIImageView.class]) return;
+    UIImage *img = cover.image;
+    CGRect fullRect = CGRectMake(0.0, 0.0, screenSize.width, screenSize.height);
+    if (img && img.size.width > 1.0 && img.size.height > 1.0) {
+        CGFloat aspect = img.size.height / img.size.width;
+        UIViewContentMode wantMode = (aspect >= kXZFullscreenMinPortraitAspect)
+            ? UIViewContentModeScaleAspectFill
+            : UIViewContentModeScaleAspectFit;
+        if (cover.contentMode != wantMode) cover.contentMode = wantMode;
+        if (!cover.clipsToBounds) cover.clipsToBounds = YES;
+        xzSetFrameIfNeeded(cover, fullRect);
+    } else if (cover.bounds.size.width >= 60.0 && cover.bounds.size.height >= 60.0) {
+        CGFloat aspect = cover.bounds.size.height / cover.bounds.size.width;
+        if (aspect >= kXZFullscreenMinPortraitAspect) {
+            if (cover.contentMode != UIViewContentModeScaleAspectFill) cover.contentMode = UIViewContentModeScaleAspectFill;
+            if (!cover.clipsToBounds) cover.clipsToBounds = YES;
+            xzSetFrameIfNeeded(cover, fullRect);
+        } else {
+            xzSetFrameIfNeeded(cover, xzTargetMediaFrameForAspect(aspect, screenSize));
         }
     }
 }
 
-static void xzSyncHostAndMediaViews(UIView *root, CGSize targetSize, CGFloat origCellHeight) {
-    if (!root) return;
-    for (UIView *sub in root.subviews) {
-        NSString *cls = NSStringFromClass(sub.class);
-        if ([cls isEqualToString:@"IESVideoPlayerHostView"]
-            || [cls isEqualToString:@"TTKMediaPlayerContainerView"]) {
-            if (!CGRectEqualToRect(sub.frame, root.bounds)) {
-                sub.frame = root.bounds;
-            }
-            UIView *cover = xzIvarView(sub, @"_coverImageView");
-            if (cover && cover.bounds.size.height > cover.bounds.size.width * 1.08) {
-                if (cover.contentMode != UIViewContentModeScaleAspectFill) {
-                    cover.contentMode = UIViewContentModeScaleAspectFill;
-                }
-                if (!cover.clipsToBounds) cover.clipsToBounds = YES;
-                if (!CGRectEqualToRect(cover.frame, sub.bounds)) cover.frame = sub.bounds;
-            }
-            UIView *pView = xzIvarView(sub, @"_p_videoPlayerView") ?: xzIvarView(sub, @"_playerView");
-            if (pView) {
-                if ([NSStringFromClass(pView.class) isEqualToString:@"TTKMediaPlayerContainerView"]) {
-                    if (!CGRectEqualToRect(pView.frame, sub.bounds)) pView.frame = sub.bounds;
-                    UIView *inner = xzIvarView(pView, @"_p_videoPlayerView");
-                    if (inner) xzScaleInnerVideoFrameToFill(inner, targetSize, origCellHeight);
-                } else {
-                    xzScaleInnerVideoFrameToFill(pView, targetSize, origCellHeight);
-                }
-            }
-            xzSyncHostAndMediaViews(sub, targetSize, origCellHeight);
-        }
-    }
-}
+static void xzSyncPlayerHierarchyRecursive(UIView *node, CGSize screenSize, NSInteger depth) {
+    if (!node || depth > 6) return;
+    CGRect fullBounds = CGRectMake(0.0, 0.0, screenSize.width, screenSize.height);
 
-static void xzExpandFeedPlayerBackground(UIView *bgView) {
-    if (gExpandingVideo || !XZPref(XZKeyFullBleedVideo) || !bgView || !bgView.window || !bgView.superview) return;
-    UIWindow *win = bgView.window;
-    CGSize ws = win.bounds.size;
-    if (ws.height < 500.0 || ws.width < 250.0) return;
-
-    UIView *cellRoot = bgView.superview;
-    CGSize cs = cellRoot.bounds.size;
-    if (cs.width < ws.width * 0.90 || cs.height < ws.height - 160.0) return;
-
-    CGFloat realGap = ws.height - cs.height;
-    xzHideBottomGradientsRecursive(cellRoot, cellRoot, cs, 0);
-    if (realGap <= 10.0 || realGap > 140.0) return;
-
-    CGRect cellInWin = [cellRoot convertRect:cellRoot.bounds toView:win];
-    BOOL isActiveOnScreen = (cellInWin.origin.y > -ws.height * 0.45 && cellInWin.origin.y < ws.height * 0.45);
-
-    gExpandingVideo = YES;
-    @try {
-        int unclipped = xzUnclipContainersAboveTable(cellRoot, win, isActiveOnScreen);
-        CGRect targetFrame = CGRectMake(0.0, 0.0, cs.width, ws.height);
-        if (fabs(bgView.frame.size.height - targetFrame.size.height) > 0.5
-            || fabs(bgView.frame.origin.y) > 0.5) {
-            bgView.frame = targetFrame;
-        }
-        if (!bgView.clipsToBounds) bgView.clipsToBounds = YES;
-        xzSyncHostAndMediaViews(bgView, targetFrame.size, cs.height);
-
-        if (!gLoggedVideoExpand && isActiveOnScreen) {
-            gLoggedVideoExpand = YES;
-            XZLog(@"full-bleed expanded %@ -> %.0fx%.0f (gap=+%.0f unclipped=%d)",
-                  NSStringFromClass(bgView.class), targetFrame.size.width, targetFrame.size.height, realGap, unclipped);
-        }
-    } @finally {
-        gExpandingVideo = NO;
-    }
-}
-
-// Pre-expand swipeable Photo / Image carousel posts EVEN during preload so frame 0 is already full-screen!
-static void xzExpandPhotoAlbumVC(UIViewController *vc) {
-    if (gExpandingVideo || !XZPref(XZKeyFullBleedVideo) || !vc || !vc.isViewLoaded) return;
-    UIView *v = vc.view;
-    if (!v || !v.window || !v.superview) return;
-    UIWindow *win = v.window;
-    CGSize ws = win.bounds.size;
-    if (ws.height < 500.0 || ws.width < 250.0) return;
-
-    UIView *host = v.superview;
-    if (host.bounds.size.width < ws.width * 0.90 || host.bounds.size.height < ws.height - 160.0) return;
-
-    CGRect hostInWin = [host convertRect:host.bounds toView:win];
-    BOOL isActiveOnScreen = (hostInWin.origin.y > -ws.height * 0.45 && hostInWin.origin.y < ws.height * 0.45);
-
-    for (UIView *walk = host; walk && walk != win; walk = walk.superview) {
-        if (walk.bounds.size.height >= ws.height - 140.0 && walk.bounds.size.height < ws.height - 10.0) {
-            xzHideBottomGradientsRecursive(walk, walk, walk.bounds.size, 0);
-        }
-    }
-
-    gExpandingVideo = YES;
-    @try {
-        xzUnclipContainersAboveTable(host, win, isActiveOnScreen);
-        CGRect target = CGRectMake(0.0, 0.0, host.bounds.size.width, ws.height);
-        if (fabs(v.frame.size.height - target.size.height) > 0.5 || fabs(v.frame.origin.y) > 0.5) {
-            v.frame = target;
-        }
-        if (!v.clipsToBounds) v.clipsToBounds = YES;
-
-        UIView *col = xzIvarView(vc, @"_collectionView");
-        if (col && (fabs(col.frame.size.height - target.size.height) > 0.5 || fabs(col.frame.origin.y) > 0.5)) {
-            col.frame = v.bounds;
-        }
-
-        if (!gLoggedPhotoExpand && isActiveOnScreen) {
-            gLoggedPhotoExpand = YES;
-            XZLog(@"full-bleed expanded photo carousel %@ -> %.0fx%.0f",
-                  NSStringFromClass(vc.class), target.size.width, target.size.height);
-        }
-    } @finally {
-        gExpandingVideo = NO;
-    }
-}
-
-static void xzStretchPhotoCellMediaRecursive(UIView *node, CGSize targetSize, NSInteger depth) {
-    if (!node || depth > 4) return;
     for (UIView *sub in node.subviews) {
-        if (sub.hidden) continue;
         NSString *cls = NSStringFromClass(sub.class);
-        if ([cls containsString:@"BottomBlur"]
-            || [cls containsString:@"PhotoModeFoldVerticalBottomBlurView"]
-            || ([cls containsString:@"Overlap"] && [sub isKindOfClass:UIVisualEffectView.class])) {
-            xzHideViewIfNeeded(sub);
+        if ([cls isEqualToString:@"TTPlayerView"]) {
+            xzLayoutTTPlayerViewSurface(sub, screenSize);
             continue;
         }
-        if ([sub isKindOfClass:UIImageView.class]) {
-            UIImageView *iv = (UIImageView *)sub;
-            CGRect f = iv.frame;
-            // Portrait photo (height > width * 1.08): true AspectFill from y=0 to y=926
-            if (f.size.width >= 100.0 && f.size.height > f.size.width * 1.08 && f.size.height < targetSize.height - 2.0) {
-                if (iv.contentMode != UIViewContentModeScaleAspectFill) {
-                    iv.contentMode = UIViewContentModeScaleAspectFill;
-                }
-                if (!iv.clipsToBounds) iv.clipsToBounds = YES;
-                CGRect desired = CGRectMake(0.0, 0.0, targetSize.width, targetSize.height);
-                if (!CGRectEqualToRect(f, desired)) iv.frame = desired;
+        if ([cls isEqualToString:@"IESVideoPlayerHostView"]
+            || [cls isEqualToString:@"TTKMediaPlayerContainerView"]
+            || [cls isEqualToString:@"TTKFeedPlayerContainerView"]
+            || [cls isEqualToString:@"TTVideoEnginePlayerViewWrapper"]) {
+            xzSetFrameIfNeeded(sub, fullBounds);
+            UIView *cover = xzIvarView(sub, @"_coverImageView");
+            if ([cover isKindOfClass:UIImageView.class]) {
+                xzLayoutCoverImageView((UIImageView *)cover, screenSize);
             }
-        } else if ([sub isKindOfClass:UIScrollView.class] || [cls containsString:@"ImageContainer"]) {
-            CGRect f = sub.frame;
-            if (f.size.height >= targetSize.height - 160.0 && f.size.height < targetSize.height - 2.0) {
-                sub.frame = CGRectMake(f.origin.x, 0.0, f.size.width, targetSize.height);
+            xzSyncPlayerHierarchyRecursive(sub, screenSize, depth + 1);
+            continue;
+        }
+        if ([sub isKindOfClass:UIImageView.class] && [cls containsString:@"CoverImageView"]) {
+            xzLayoutCoverImageView((UIImageView *)sub, screenSize);
+            continue;
+        }
+        // Check AVPlayerLayer-backed player views if a fallback AVPlayer is active
+        for (CALayer *ly in sub.layer.sublayers) {
+            if ([ly isKindOfClass:AVPlayerLayer.class]) {
+                AVPlayerLayer *avLayer = (AVPlayerLayer *)ly;
+                xzSetFrameIfNeeded(sub, fullBounds);
+                if (!CGSizeEqualToSize(avLayer.frame.size, screenSize)) {
+                    avLayer.frame = fullBounds;
+                }
+                CGSize nat = avLayer.player.currentItem.presentationSize;
+                if (nat.width > 1.0 && nat.height > 1.0) {
+                    CGFloat aspect = nat.height / nat.width;
+                    AVLayerVideoGravity want = (aspect >= kXZFullscreenMinPortraitAspect)
+                        ? AVLayerVideoGravityResizeAspectFill
+                        : AVLayerVideoGravityResizeAspect;
+                    if (![avLayer.videoGravity isEqualToString:want]) {
+                        avLayer.videoGravity = want;
+                    }
+                }
             }
         }
-        xzStretchPhotoCellMediaRecursive(sub, targetSize, depth + 1);
     }
 }
 
-// Direct hook on TTKPlayInteractionBackgroundView — the ACTUAL black bottom gradient layer host in TikTok 48.3.0!
+static void xzExpandFeedPlayerContainer(UIView *containerView) {
+    if (gExpandingVideo || !XZPref(XZKeyFullBleedVideo) || !containerView || !containerView.window || !containerView.superview) {
+        return;
+    }
+    CGSize screenSize = CGSizeZero;
+    UIView *cellRoot = xzFindFeedCellRoot(containerView, &screenSize);
+    if (!cellRoot || screenSize.height < 500.0) return;
+
+    UIWindow *win = containerView.window;
+    CGSize cs = cellRoot.bounds.size;
+    CGFloat realGap = screenSize.height - cs.height;
+    xzHideBottomGradientsRecursive(cellRoot, cellRoot, cs, 0);
+
+    CGRect cellInWin = [cellRoot convertRect:cellRoot.bounds toView:win];
+    BOOL isActiveOnScreen = (cellInWin.origin.y > -screenSize.height * 0.45 && cellInWin.origin.y < screenSize.height * 0.45);
+
+    gExpandingVideo = YES;
+    @try {
+        int unclipped = xzUnclipContainersAboveTable(containerView, win, isActiveOnScreen);
+        CGRect targetFrame = CGRectMake(0.0, 0.0, screenSize.width, screenSize.height);
+        xzSetFrameIfNeeded(containerView, targetFrame);
+        if (!containerView.clipsToBounds) containerView.clipsToBounds = YES;
+        xzSyncPlayerHierarchyRecursive(containerView, screenSize, 0);
+
+        if (!gLoggedVideoExpand && isActiveOnScreen && realGap > 10.0) {
+            gLoggedVideoExpand = YES;
+            XZLog(@"full-bleed expanded %@ -> %.0fx%.0f (gap=+%.0f unclipped=%d)",
+                  NSStringFromClass(containerView.class), targetFrame.size.width, targetFrame.size.height, realGap, unclipped);
+        }
+    } @finally {
+        gExpandingVideo = NO;
+    }
+}
+
+// Photo Carousel VC: ONLY unclip views (NEVER mutate vc.view.frame or collectionView.frame,
+// which caused UIKit's _updateContentOverlayInsetsFromParentIfNecessary freeze loop!).
+static void xzPreparePhotoAlbumVCForFullBleed(UIViewController *vc) {
+    if (gExpandingVideo || !XZPref(XZKeyFullBleedVideo) || !vc || !vc.isViewLoaded) return;
+    UIView *v = vc.view;
+    if (!v || !v.window) return;
+    CGSize screenSize = CGSizeZero;
+    UIView *cellRoot = xzFindFeedCellRoot(v, &screenSize);
+    if (!cellRoot) return;
+
+    UIWindow *win = v.window;
+    xzHideBottomGradientsRecursive(cellRoot, cellRoot, cellRoot.bounds.size, 0);
+    CGRect cellInWin = [cellRoot convertRect:cellRoot.bounds toView:win];
+    BOOL isActive = (cellInWin.origin.y > -screenSize.height * 0.45 && cellInWin.origin.y < screenSize.height * 0.45);
+
+    gExpandingVideo = YES;
+    @try {
+        xzUnclipContainersAboveTable(v, win, isActive);
+        if (v.clipsToBounds) { v.clipsToBounds = NO; v.layer.masksToBounds = NO; }
+        UIView *col = xzIvarView(vc, @"_collectionView");
+        if (col && col.clipsToBounds) {
+            col.clipsToBounds = NO;
+            col.layer.masksToBounds = NO;
+        }
+    } @finally {
+        gExpandingVideo = NO;
+    }
+}
+
+static void xzLayoutPhotoAlbumCell(UIView *cell) {
+    if (gExpandingVideo || !XZPref(XZKeyFullBleedVideo) || !cell || !cell.window) return;
+    xzHideLayerIfNeeded(xzIvarLayer(cell, @"_gradientLayerForLinesOnFullScreenPhoto"));
+    xzHideViewIfNeeded(xzIvarView(cell, @"_belowGradientBackgroundView"));
+    xzHideViewIfNeeded(xzIvarView(cell, @"_blurViewForImageContainerOverlap"));
+
+    CGSize screenSize = CGSizeZero;
+    UIView *cellRoot = xzFindFeedCellRoot(cell, &screenSize);
+    if (!cellRoot || screenSize.height < 500.0) return;
+
+    if (cell.clipsToBounds) { cell.clipsToBounds = NO; cell.layer.masksToBounds = NO; }
+    if ([cell isKindOfClass:UICollectionViewCell.class]) {
+        UIView *cv = ((UICollectionViewCell *)cell).contentView;
+        if (cv && cv.clipsToBounds) { cv.clipsToBounds = NO; cv.layer.masksToBounds = NO; }
+    }
+
+    UIImageView *imgView = (UIImageView *)xzIvarView(cell, @"_imageView");
+    UIImageView *imgContainer = (UIImageView *)xzIvarView(cell, @"_imageContainerView");
+    if (![imgView isKindOfClass:UIImageView.class]) imgView = nil;
+    if (![imgContainer isKindOfClass:UIImageView.class]) imgContainer = nil;
+
+    // Fallback for Swift PhotoModeImageCell (ivar `imageView`)
+    if (!imgView) {
+        UIView *swiftIv = xzIvarView(cell, @"imageView");
+        if ([swiftIv isKindOfClass:UIImageView.class]) imgView = (UIImageView *)swiftIv;
+    }
+    xzHideViewIfNeeded(xzIvarView(cell, @"searchAICoverBottomGradientView"));
+
+    UIImage *img = imgView.image ?: imgContainer.image;
+    CGFloat aspect = 0.0;
+    if (img && img.size.width > 1.0 && img.size.height > 1.0) {
+        aspect = img.size.height / img.size.width;
+    } else if (imgView && imgView.bounds.size.width >= 60.0 && imgView.bounds.size.height >= 60.0) {
+        aspect = imgView.bounds.size.height / imgView.bounds.size.width;
+    }
+    if (aspect <= 0.05) return;
+
+    gExpandingVideo = YES;
+    @try {
+        if (aspect >= kXZFullscreenMinPortraitAspect) {
+            CGRect fullRect = CGRectMake(0.0, 0.0, screenSize.width, screenSize.height);
+            if (imgContainer) {
+                if (!imgContainer.clipsToBounds) imgContainer.clipsToBounds = YES;
+                if (imgContainer.layer.cornerRadius != 0.0) imgContainer.layer.cornerRadius = 0.0;
+                xzSetFrameIfNeeded(imgContainer, fullRect);
+                if (imgView) {
+                    if (imgView.contentMode != UIViewContentModeScaleAspectFill) {
+                        imgView.contentMode = UIViewContentModeScaleAspectFill;
+                    }
+                    if (!imgView.clipsToBounds) imgView.clipsToBounds = YES;
+                    UIView *ivParent = imgView.superview;
+                    CGRect ivTarget = (ivParent == imgContainer) ? imgContainer.bounds : fullRect;
+                    xzSetFrameIfNeeded(imgView, ivTarget);
+                }
+            } else if (imgView) {
+                if (imgView.contentMode != UIViewContentModeScaleAspectFill) {
+                    imgView.contentMode = UIViewContentModeScaleAspectFill;
+                }
+                if (!imgView.clipsToBounds) imgView.clipsToBounds = YES;
+                xzSetFrameIfNeeded(imgView, fullRect);
+            }
+        } else {
+            CGRect centeredRect = xzTargetMediaFrameForAspect(aspect, screenSize);
+            if (imgContainer) {
+                xzSetFrameIfNeeded(imgContainer, centeredRect);
+                if (imgView) {
+                    if (imgView.contentMode != UIViewContentModeScaleAspectFit) {
+                        imgView.contentMode = UIViewContentModeScaleAspectFit;
+                    }
+                    UIView *ivParent = imgView.superview;
+                    CGRect ivTarget = (ivParent == imgContainer)
+                        ? CGRectMake(0.0, 0.0, centeredRect.size.width, centeredRect.size.height)
+                        : centeredRect;
+                    xzSetFrameIfNeeded(imgView, ivTarget);
+                }
+            } else if (imgView) {
+                if (imgView.contentMode != UIViewContentModeScaleAspectFit) {
+                    imgView.contentMode = UIViewContentModeScaleAspectFit;
+                }
+                xzSetFrameIfNeeded(imgView, centeredRect);
+            }
+        }
+
+        if (!gLoggedPhotoExpand) {
+            gLoggedPhotoExpand = YES;
+            XZLog(@"full-bleed photo cell %@ laid out (aspect=%.2f screen=%.0fx%.0f)",
+                  NSStringFromClass(cell.class), aspect, screenSize.width, screenSize.height);
+        }
+    } @finally {
+        gExpandingVideo = NO;
+    }
+}
+
+// Direct hook on TTKPlayInteractionBackgroundView — hides the bottom dark shading gradient in Full-Screen mode!
 static void xzSuppressInteractionBgBottomGradient(id bgObj) {
     if (!bgObj || !XZPref(XZKeyFullBleedVideo)) return;
     for (NSString *ln in @[@"_bottomLayer", @"_midLayer", @"_fullScreenLayer", @"_clearModeBottomLayer", @"_fullScreenNewViewLayer"]) {
@@ -511,29 +696,36 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 %hook AWEPlayVideoPlayerControllerBackgroundView
 - (void)didMoveToWindow {
     %orig;
-    xzExpandFeedPlayerBackground((UIView *)self);
+    xzExpandFeedPlayerContainer((UIView *)self);
 }
 - (void)layoutSubviews {
     %orig;
-    xzExpandFeedPlayerBackground((UIView *)self);
+    xzExpandFeedPlayerContainer((UIView *)self);
 }
 - (void)setFrame:(CGRect)frame {
     if (!gExpandingVideo && XZPref(XZKeyFullBleedVideo)) {
         UIView *v = (UIView *)self;
-        if (v.window && v.superview) {
-            CGSize ws = v.window.bounds.size;
-            CGSize cs = v.superview.bounds.size;
-            CGFloat realGap = ws.height - cs.height;
-            if (ws.height >= 500.0
-                && cs.width >= ws.width * 0.90
-                && realGap > 10.0 && realGap <= 140.0
-                && fabs(frame.size.height - cs.height) < 2.0) {
-                frame.origin.y = 0.0;
-                frame.size.height = ws.height;
-            }
+        CGSize screenSize = CGSizeZero;
+        UIView *cellRoot = xzFindFeedCellRoot(v, &screenSize);
+        if (cellRoot && fabs(frame.size.height - cellRoot.bounds.size.height) < 3.0) {
+            frame.origin.y = 0.0;
+            frame.size.height = screenSize.height;
         }
     }
     %orig(frame);
+}
+%end
+%end
+
+%group XZFeedPlayerContainer
+%hook TTKFeedPlayerContainerView
+- (void)didMoveToWindow {
+    %orig;
+    xzExpandFeedPlayerContainer((UIView *)self);
+}
+- (void)layoutSubviews {
+    %orig;
+    xzExpandFeedPlayerContainer((UIView *)self);
 }
 %end
 %end
@@ -544,13 +736,20 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
     %orig;
     if (!gExpandingVideo && XZPref(XZKeyFullBleedVideo)) {
         UIView *v = (UIView *)self;
-        UIView *sup = v.superview;
-        if (sup && v.window) {
-            if (sup.bounds.size.height > v.bounds.size.height + 10.0) {
-                v.frame = sup.bounds;
+        CGSize screenSize = CGSizeZero;
+        if (xzFindFeedCellRoot(v, &screenSize)) {
+            gExpandingVideo = YES;
+            @try {
+                CGRect fullBounds = CGRectMake(0.0, 0.0, screenSize.width, screenSize.height);
+                xzSetFrameIfNeeded(v, fullBounds);
+                UIView *cover = xzIvarView(v, @"_coverImageView");
+                if ([cover isKindOfClass:UIImageView.class]) {
+                    xzLayoutCoverImageView((UIImageView *)cover, screenSize);
+                }
+                xzSyncPlayerHierarchyRecursive(v, screenSize, 0);
+            } @finally {
+                gExpandingVideo = NO;
             }
-            CGFloat origCellH = sup.superview ? sup.superview.bounds.size.height : (v.window.bounds.size.height - 83.0);
-            xzSyncHostAndMediaViews(sup, sup.bounds.size, origCellH);
         }
     }
 }
@@ -563,16 +762,74 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
     %orig;
     if (!gExpandingVideo && XZPref(XZKeyFullBleedVideo)) {
         UIView *v = (UIView *)self;
-        UIView *sup = v.superview;
-        if (sup && v.window) {
-            if (sup.bounds.size.height > v.bounds.size.height + 10.0) {
-                v.frame = sup.bounds;
+        CGSize screenSize = CGSizeZero;
+        if (xzFindFeedCellRoot(v, &screenSize)) {
+            gExpandingVideo = YES;
+            @try {
+                xzSetFrameIfNeeded(v, CGRectMake(0.0, 0.0, screenSize.width, screenSize.height));
+                xzSyncPlayerHierarchyRecursive(v, screenSize, 0);
+            } @finally {
+                gExpandingVideo = NO;
             }
-            UIView *inner = xzIvarView(v, @"_p_videoPlayerView");
-            CGFloat origCellH = v.window.bounds.size.height - 83.0;
-            if (inner) xzScaleInnerVideoFrameToFill(inner, v.bounds.size, origCellH);
         }
     }
+}
+%end
+%end
+
+%group XZEngineWrapperView
+%hook TTVideoEnginePlayerViewWrapper
+- (void)layoutSubviews {
+    %orig;
+    if (!gExpandingVideo && XZPref(XZKeyFullBleedVideo)) {
+        UIView *v = (UIView *)self;
+        CGSize screenSize = CGSizeZero;
+        if (xzFindFeedCellRoot(v, &screenSize)) {
+            gExpandingVideo = YES;
+            @try {
+                xzSetFrameIfNeeded(v, CGRectMake(0.0, 0.0, screenSize.width, screenSize.height));
+                xzSyncPlayerHierarchyRecursive(v, screenSize, 0);
+            } @finally {
+                gExpandingVideo = NO;
+            }
+        }
+    }
+}
+%end
+%end
+
+static void xzRefreshTTPlayerViewIfFeed(UIView *v) {
+    if (gExpandingVideo || !XZPref(XZKeyFullBleedVideo) || !v || !v.window) return;
+    CGSize screenSize = CGSizeZero;
+    if (!xzFindFeedCellRoot(v, &screenSize)) return;
+    gExpandingVideo = YES;
+    @try {
+        if (v.superview && [NSStringFromClass(v.superview.class) isEqualToString:@"TTVideoEnginePlayerViewWrapper"]) {
+            xzSetFrameIfNeeded(v.superview, CGRectMake(0.0, 0.0, screenSize.width, screenSize.height));
+        }
+        xzLayoutTTPlayerViewSurface(v, screenSize);
+    } @finally {
+        gExpandingVideo = NO;
+    }
+}
+
+%group XZTTPlayerView
+%hook TTPlayerView
+- (void)layoutSubviews {
+    %orig;
+    xzRefreshTTPlayerViewIfFeed((UIView *)self);
+}
+- (void)updateVideoFrame {
+    %orig;
+    xzRefreshTTPlayerViewIfFeed((UIView *)self);
+}
+- (void)_updateVideoFrame {
+    %orig;
+    xzRefreshTTPlayerViewIfFeed((UIView *)self);
+}
+- (void)updateForAlignMode:(NSInteger)mode {
+    %orig;
+    xzRefreshTTPlayerViewIfFeed((UIView *)self);
 }
 %end
 %end
@@ -581,23 +838,15 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 %hook AWEPlayPhotoAlbumViewController
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
-    xzExpandPhotoAlbumVC((UIViewController *)self);
+    xzPreparePhotoAlbumVCForFullBleed((UIViewController *)self);
 }
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
-    xzExpandPhotoAlbumVC((UIViewController *)self);
+    xzPreparePhotoAlbumVCForFullBleed((UIViewController *)self);
 }
 - (void)viewDidLayoutSubviews {
     %orig;
-    xzExpandPhotoAlbumVC((UIViewController *)self);
-}
-- (void)notifyFeedCellDidFullyDisplayForStickers {
-    %orig;
-    xzExpandPhotoAlbumVC((UIViewController *)self);
-}
-- (void)updatePageIndicatorFrame {
-    %orig;
-    xzExpandPhotoAlbumVC((UIViewController *)self);
+    xzPreparePhotoAlbumVCForFullBleed((UIViewController *)self);
 }
 %end
 %end
@@ -606,32 +855,32 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 %hook AWEPlayPhotoAlbumViewCell
 - (void)didMoveToWindow {
     %orig;
-    if (!XZPref(XZKeyFullBleedVideo)) return;
-    xzHideLayerIfNeeded(xzIvarLayer(self, @"_gradientLayerForLinesOnFullScreenPhoto"));
-    xzHideViewIfNeeded(xzIvarView(self, @"_belowGradientBackgroundView"));
+    xzLayoutPhotoAlbumCell((UIView *)self);
 }
 - (void)layoutSubviews {
     %orig;
-    if (!XZPref(XZKeyFullBleedVideo)) return;
-    UIView *cell = (UIView *)self;
-    xzHideLayerIfNeeded(xzIvarLayer(self, @"_gradientLayerForLinesOnFullScreenPhoto"));
-    xzHideViewIfNeeded(xzIvarView(self, @"_belowGradientBackgroundView"));
-    if (!cell.window || !cell.superview) return;
-    CGSize ws = cell.window.bounds.size;
-    CGSize target = CGSizeMake(cell.bounds.size.width > 100.0 ? cell.bounds.size.width : ws.width, ws.height);
-    if (ws.height >= 500.0 && target.width >= ws.width * 0.90) {
-        if (fabs(cell.frame.size.height - target.height) > 1.0) {
-            CGRect cf = cell.frame;
-            cf.origin.y = 0.0;
-            cf.size.height = target.height;
-            cell.frame = cf;
-        }
-        if ([cell isKindOfClass:UICollectionViewCell.class]) {
-            UIView *cv = ((UICollectionViewCell *)cell).contentView;
-            if (!CGRectEqualToRect(cv.frame, cell.bounds)) cv.frame = cell.bounds;
-        }
-        xzStretchPhotoCellMediaRecursive(cell, target, 0);
-    }
+    xzLayoutPhotoAlbumCell((UIView *)self);
+}
+- (void)configWithImageModel:(id)model cellIndex:(NSInteger)idx {
+    %orig;
+    xzLayoutPhotoAlbumCell((UIView *)self);
+}
+- (void)refreshCell {
+    %orig;
+    xzLayoutPhotoAlbumCell((UIView *)self);
+}
+%end
+%end
+
+%group XZSwiftPhotoModeCell
+%hook _TtC19TikTokPhotoModeImpl18PhotoModeImageCell
+- (void)didMoveToWindow {
+    %orig;
+    xzLayoutPhotoAlbumCell((UIView *)self);
+}
+- (void)layoutSubviews {
+    %orig;
+    xzLayoutPhotoAlbumCell((UIView *)self);
 }
 %end
 %end
@@ -658,13 +907,13 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
     if (XZPref(XZKeyFullBleedVideo)) return;
     %orig;
 }
-- (void)viewWillLayoutSubviews {
+- (void)viewDidLayoutSubviews {
     %orig;
     if (XZPref(XZKeyFullBleedVideo)) {
         for (NSString *iv in @[@"_bottomFillView", @"_videoBottomPlaceholderView", @"_bottomBlurView", @"_bottomImageBlurView"]) {
             xzHideViewIfNeeded(xzIvarView(self, iv));
         }
-        xzExpandPhotoAlbumVC((UIViewController *)self);
+        xzPreparePhotoAlbumVCForFullBleed((UIViewController *)self);
     }
 }
 %end
@@ -684,18 +933,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 %end
 %end
 
-%hook AVPlayerLayer
-- (void)setVideoGravity:(AVLayerVideoGravity)videoGravity {
-    if (XZPref(XZKeyFullBleedVideo)) {
-        %orig(AVLayerVideoGravityResizeAspectFill);
-        return;
-    }
-    %orig;
-}
-%end
-
 %ctor {
-    %init;
     int count = 0;
     if (NSClassFromString(@"TTKPlayInteractionBackgroundView")) { %init(XZPlayInteractionBg); count++; }
     if (objc_getClass("_TtC19TikTokPhotoModeImpl35PhotoModeFoldVerticalBottomBlurView")) { %init(XZPhotoFoldBottomBlur); count++; }
@@ -703,10 +941,14 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
     if (NSClassFromString(@"TTKFeedInteractionPlayerContainerElement")) { %init(XZFeedPlayerBottom); count++; }
     if (NSClassFromString(@"TTKFeedInteractionMainView")) { %init(XZFeedMainViewGradient); count++; }
     if (NSClassFromString(@"AWEPlayVideoPlayerControllerBackgroundView")) { %init(XZPlayerBgView); count++; }
+    if (NSClassFromString(@"TTKFeedPlayerContainerView")) { %init(XZFeedPlayerContainer); count++; }
     if (NSClassFromString(@"IESVideoPlayerHostView")) { %init(XZIESHostView); count++; }
     if (NSClassFromString(@"TTKMediaPlayerContainerView")) { %init(XZMediaContainerView); count++; }
+    if (NSClassFromString(@"TTVideoEnginePlayerViewWrapper")) { %init(XZEngineWrapperView); count++; }
+    if (NSClassFromString(@"TTPlayerView")) { %init(XZTTPlayerView); count++; }
     if (NSClassFromString(@"AWEPlayPhotoAlbumViewController")) { %init(XZPhotoAlbumVC); count++; }
     if (NSClassFromString(@"AWEPlayPhotoAlbumViewCell")) { %init(XZPhotoAlbumCell); count++; }
+    if (objc_getClass("_TtC19TikTokPhotoModeImpl18PhotoModeImageCell")) { %init(XZSwiftPhotoModeCell); count++; }
     if (NSClassFromString(@"TTKRichContentPlayerViewController")) { %init(XZRichPlayerBottom); count++; }
     if (NSClassFromString(@"TTKStoryConfigImpl")) { %init(XZStoryBottomConfig); count++; }
     XZLog(@"full-bleed video hooks installed: %d (enabled=%d)", count, XZPref(XZKeyFullBleedVideo));

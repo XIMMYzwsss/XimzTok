@@ -25,6 +25,17 @@ static BOOL xzInsideExcludedArea(UIView *view) {
             || [name localizedCaseInsensitiveContainsString:@"tabbarplus"]) {
             return YES;
         }
+        // Exclude Home page top-left LIVE button & Home page top-right SEARCH button completely!
+        if ([name isEqualToString:@"TTKFeedTabCornerItemView"]
+            || [name isEqualToString:@"TTKSearchEntranceButton"]
+            || [name isEqualToString:@"TTKSearchEntranceBar"]
+            || [name isEqualToString:@"TTKTemplateSearchEntranceView"]
+            || [name isEqualToString:@"AWELiveFeedEntranceView"]
+            || [name isEqualToString:@"AWEFeedEntranceView"]
+            || [name isEqualToString:@"AWELiveFeedEntranceBubbleView"]
+            || [name isEqualToString:@"TTKStudioFeedEntranceView"]) {
+            return YES;
+        }
         // Surgically exclude ONLY the feed right-rail buttons (Like, Comment, Favorite/Bookmark,
         // Share, Avatar, Music disc) — WITHOUT blocking translucent pills/tags/anchors on the feed!
         if ([name containsString:@"PlayInteractionRight"]
@@ -295,9 +306,14 @@ static BOOL xzIsStandaloneIconButtonCandidate(UIView *view) {
     if (![view isKindOfClass:UIButton.class]) return NO;
     UIButton *btn = (UIButton *)view;
     CGSize s = btn.bounds.size;
-    if (s.width < 24.0 || s.height < 24.0 || s.width > 54.0 || s.height > 54.0) return NO;
-    if (fabs(s.width - s.height) > 12.0) return NO;
+    if (s.width < 20.0 || s.height < 20.0 || s.width > 56.0 || s.height > 56.0) return NO;
+    if (fabs(s.width - s.height) > 14.0) return NO;
     if (btn.currentTitle.length > 0 || [btn titleForState:UIControlStateNormal].length > 0) return NO;
+    for (UIView *sub in btn.subviews) {
+        if ([sub isKindOfClass:UILabel.class] && !sub.hidden && ((UILabel *)sub).text.length > 0) {
+            return NO;
+        }
+    }
     BOOL hasIcon = (btn.currentImage != nil || [btn imageForState:UIControlStateNormal] != nil);
     if (!hasIcon) {
         for (UIView *sub in btn.subviews) {
@@ -309,32 +325,23 @@ static BOOL xzIsStandaloneIconButtonCandidate(UIView *view) {
     }
     if (!hasIcon) return NO;
 
-    // Only wrap standalone nav / top-bar / sheet-header / floating icon buttons — never inline
-    // table/collection cell buttons (like tiny hearts next to individual comments) or keyboard bars!
-    BOOL inHeaderOrNav = NO;
+    // Wrap standalone icon buttons across the app (nav bars, profile headers, half-sheets, modals,
+    // overlays, inbox/shop/studio headers) — while never wrapping inline table/collection cell buttons
+    // (like tiny comment-like hearts) or inner buttons inside text input pills!
     for (UIView *w = btn.superview; w; w = w.superview) {
         if ([w isKindOfClass:UITableViewCell.class] || [w isKindOfClass:UICollectionViewCell.class]) {
             return NO;
         }
         NSString *wn = NSStringFromClass(w.class);
-        if ([wn containsString:@"CommentInput"] || [wn containsString:@"FakeInputBar"] || [wn containsString:@"ChatInput"]) {
+        if ([wn containsString:@"CommentInput"]
+            || [wn containsString:@"FakeInputBar"]
+            || [wn containsString:@"ChatInput"]
+            || [wn containsString:@"SearchBar"]
+            || [wn containsString:@"TextBgView"]) {
             return NO;
         }
-        if ([w isKindOfClass:UINavigationBar.class]
-            || [wn containsString:@"NavBar"]
-            || [wn containsString:@"NavigationBar"]
-            || [wn containsString:@"TopBar"]
-            || [wn containsString:@"TitleBar"]
-            || [wn containsString:@"HeaderView"]) {
-            inHeaderOrNav = YES;
-        }
     }
-    if (inHeaderOrNav) return YES;
-    if (btn.window) {
-        CGRect inWin = [btn convertRect:btn.bounds toView:btn.window];
-        if (inWin.origin.y >= 20.0 && inWin.origin.y <= 128.0) return YES;
-    }
-    return NO;
+    return YES;
 }
 
 static void xzForceIconGlassPod(UIView *view);
@@ -459,7 +466,7 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
         UIVisualEffectView *glass = objc_getAssociatedObject(self, kXZChromeGlassKey);
         if (glass) {
             if (changed) xzUpdateGlassTint(glass, color);
-            glass.hidden = NO;
+            if (glass.hidden) glass.hidden = NO;
             if (glass.superview != self) [self insertSubview:glass atIndex:0];
             %orig(UIColor.clearColor);
             return;
@@ -475,7 +482,7 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
             UIVisualEffectView *glass = objc_getAssociatedObject(self, kXZChromeGlassKey);
             if (glass) {
                 xzUpdateGlassTint(glass, sampled);
-                glass.hidden = NO;
+                if (glass.hidden) glass.hidden = NO;
                 if (glass.superview != self) [self insertSubview:glass atIndex:0];
                 %orig(nil, state);
                 return;
@@ -567,16 +574,31 @@ static void xzForceIconGlassPod(UIView *view) {
     xzClearBackdropSubviews(view, glass);
 }
 
-// Navigation, profile, and feed top-bar icon buttons -> circular/pill Liquid Glass pods!
-%group XZNavIcon
-%hook TUXNavBarIconButtonItemView
+// Navigation, profile, sheet, and action icon buttons -> circular/pill Liquid Glass pods!
+// (Home top-left LIVE and Home top-right SEARCH are explicitly excluded via xzInsideExcludedArea.)
+%group XZTuxSwiftNavIcon
+%hook _TtC8TUXSwift27TUXNavBarIconButtonItemView
 - (void)didMoveToWindow { %orig; xzForceIconGlassPod((UIView *)self); }
 - (void)layoutSubviews { %orig; xzForceIconGlassPod((UIView *)self); }
 %end
 %end
 
-%group XZNavClose
-%hook TUXNavBarCloseItemView
+%group XZTuxSwiftNavClose
+%hook _TtC8TUXSwift22TUXNavBarCloseItemView
+- (void)didMoveToWindow { %orig; xzForceIconGlassPod((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceIconGlassPod((UIView *)self); }
+%end
+%end
+
+%group XZTuxSwiftNavImage
+%hook _TtC8TUXSwift22TUXNavBarImageItemView
+- (void)didMoveToWindow { %orig; xzForceIconGlassPod((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceIconGlassPod((UIView *)self); }
+%end
+%end
+
+%group XZTuxNavPosBtn
+%hook TUXNavBarPositionButton
 - (void)didMoveToWindow { %orig; xzForceIconGlassPod((UIView *)self); }
 - (void)layoutSubviews { %orig; xzForceIconGlassPod((UIView *)self); }
 %end
@@ -584,13 +606,6 @@ static void xzForceIconGlassPod(UIView *view) {
 
 %group XZBackBtn
 %hook TTKCustomBackButton
-- (void)didMoveToWindow { %orig; xzForceIconGlassPod((UIView *)self); }
-- (void)layoutSubviews { %orig; xzForceIconGlassPod((UIView *)self); }
-%end
-%end
-
-%group XZSearchEnt
-%hook TTKSearchEntranceButton
 - (void)didMoveToWindow { %orig; xzForceIconGlassPod((UIView *)self); }
 - (void)layoutSubviews { %orig; xzForceIconGlassPod((UIView *)self); }
 %end
@@ -617,15 +632,8 @@ static void xzForceIconGlassPod(UIView *view) {
 %end
 %end
 
-%group XZLiveFeedEnt
-%hook AWELiveFeedEntranceView
-- (void)didMoveToWindow { %orig; xzForceIconGlassPod((UIView *)self); }
-- (void)layoutSubviews { %orig; xzForceIconGlassPod((UIView *)self); }
-%end
-%end
-
-%group XZStudioFeedEnt
-%hook TTKStudioFeedEntranceView
+%group XZShareDismissBtn
+%hook TTKShareDismissButton
 - (void)didMoveToWindow { %orig; xzForceIconGlassPod((UIView *)self); }
 - (void)layoutSubviews { %orig; xzForceIconGlassPod((UIView *)self); }
 %end
@@ -877,7 +885,7 @@ static void xzForceGlassPill(UIView *view) {
     if (xzInsideExcludedArea(view)) return;
     UIVisualEffectView *glass = objc_getAssociatedObject(view, kXZChromeGlassKey);
     if (!XZPref(XZKeyGlass)) {
-        if (glass) glass.hidden = YES;
+        if (glass && !glass.hidden) glass.hidden = YES;
         return;
     }
 
@@ -944,22 +952,8 @@ static void xzGlassFakeCommentBar(id fakeBarObj) {
             gLoggedFakeCommentBg = YES;
             XZLog(@"forced glass on FakeInputBar textBgView %.0fx%.0f", textBg.bounds.size.width, textBg.bounds.size.height);
         }
-        __weak UIView *weakFake = fakeBar;
-        __weak UIView *weakBg = textBg;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UIView *fb = weakFake;
-            UIView *tb = weakBg;
-            if (fb) [fb layoutIfNeeded];
-            if (tb) {
-                xzForceGlassPill(tb);
-                if (!gLoggedFakeCommentBg && tb.bounds.size.width > 50.0) {
-                    gLoggedFakeCommentBg = YES;
-                    XZLog(@"forced glass on FakeInputBar textBgView %.0fx%.0f", tb.bounds.size.width, tb.bounds.size.height);
-                }
-            }
-        });
     } else if (fakeBar) {
-        xzGlassInputPillsSoon(fakeBar);
+        xzGlassInputPills(fakeBar, 0);
     }
 }
 
@@ -1063,6 +1057,46 @@ static void xzHideBarGradientLayers(id barObj, UIView *view, UIView *glass) {
     }
 }
 
+static void xzClearBarBackdropsDeep(UIView *node, UIView *glass, CGSize barSize, NSInteger depth) {
+    if (!node || depth > 2 || barSize.width < 40.0) return;
+    Class glassEffectCls = NSClassFromString(@"UIGlassEffect");
+    for (UIView *sub in node.subviews) {
+        if (sub == glass || sub.hidden) continue;
+        if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIImageView.class]) continue;
+        // Do not wipe small trailing CTA pills (e.g. "Next episode" button), only full-bar backdrops!
+        if (sub.bounds.size.width >= barSize.width * 0.82 && sub.bounds.size.height >= barSize.height * 0.72) {
+            if ([sub isKindOfClass:UIVisualEffectView.class]) {
+                UIVisualEffectView *vev = (UIVisualEffectView *)sub;
+                if (!glassEffectCls || ![vev.effect isKindOfClass:glassEffectCls]) {
+                    if (vev.effect != nil) vev.effect = nil;
+                    if (!vev.hidden) vev.hidden = YES;
+                }
+                continue;
+            }
+            xzClearViewBgIfNeeded(sub, NO);
+            xzHideBarGradientLayers(sub, sub, glass);
+            xzClearBarBackdropsDeep(sub, glass, barSize, depth + 1);
+        }
+    }
+}
+
+static BOOL xzContainsDedicatedInnerBar(UIView *container, NSInteger depth) {
+    if (!container || depth > 3) return NO;
+    for (UIView *sub in container.subviews) {
+        if (sub.hidden || sub.alpha < 0.05) continue;
+        NSString *cls = NSStringFromClass(sub.class);
+        if ([cls containsString:@"BannerBodyControl"]
+            || [cls isEqualToString:@"TTKPlaylistPanelView"]
+            || [cls isEqualToString:@"TTKFeedPlaylistBarView"]
+            || [cls isEqualToString:@"TTKFeedPlaylistBannerView"]
+            || [cls isEqualToString:@"TTKFeedDetailSearchBar"]) {
+            return YES;
+        }
+        if (xzContainsDedicatedInnerBar(sub, depth + 1)) return YES;
+    }
+    return NO;
+}
+
 static void xzForceBarOrCardGlass(UIView *view) {
     if (!view || view.hidden || view.alpha < 0.05) return;
     UIVisualEffectView *glass = objc_getAssociatedObject(view, kXZChromeGlassKey);
@@ -1075,7 +1109,7 @@ static void xzForceBarOrCardGlass(UIView *view) {
         return;
     }
     CGSize s = view.bounds.size;
-    if (s.width < 60.0 || s.height < 20.0 || s.height > 160.0) return;
+    if (s.width < 48.0 || s.height < 20.0 || s.height > 160.0) return;
 
     if (!glass) {
         glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
@@ -1104,8 +1138,37 @@ static void xzForceBarOrCardGlass(UIView *view) {
     if (glass.hidden) glass.hidden = NO;
     xzHideBarGradientLayers(view, view, glass);
     xzClearViewBgIfNeeded(view, NO);
-    xzClearBackdropSubviews(view, glass);
+    xzClearBarBackdropsDeep(view, glass, s, 0);
 }
+
+// Standardized Swift BannerBodyControl — the ACTUAL inner bar inside TTKPlaylistStandardBannerContainerView!
+%group XZStdBannerBodyControl
+%hook _TtC23TikTokFeedPlatformBasicP33_99B31DCD23A165A5319F1118DE52E3B017BannerBodyControl
+- (void)didMoveToWindow { %orig; xzForceBarOrCardGlass((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZStdButtonTemplateView
+%hook _TtC23TikTokFeedPlatformBasic18ButtonTemplateView
+- (void)didMoveToWindow { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
+%group XZStdAnchorV2View
+%hook _TtC23TikTokFeedPlatformBasic20StandardAnchorV2View
+- (void)didMoveToWindow { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
+%group XZStdTagSlotHostView
+%hook _TtC23TikTokFeedPlatformBasic21TagSlotDrivenHostView
+- (void)didMoveToWindow { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
 
 %group XZFeedBaseBottomBar
 %hook TTKFeedBaseBottomBarView
@@ -1130,8 +1193,26 @@ static void xzForceBarOrCardGlass(UIView *view) {
 
 %group XZPlaylistStdBanner
 %hook TTKPlaylistStandardBannerContainerView
-- (void)didMoveToWindow { %orig; xzForceBarOrCardGlass((UIView *)self); }
-- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+- (void)didMoveToWindow {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (XZPref(XZKeyGlass)) xzClearViewBgIfNeeded(v, NO);
+    if (!xzContainsDedicatedInnerBar(v, 0)) xzForceBarOrCardGlass(v);
+    else {
+        UIVisualEffectView *g = objc_getAssociatedObject(v, kXZChromeGlassKey);
+        if (g && !g.hidden) g.hidden = YES;
+    }
+}
+- (void)layoutSubviews {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (XZPref(XZKeyGlass)) xzClearViewBgIfNeeded(v, NO);
+    if (!xzContainsDedicatedInnerBar(v, 0)) xzForceBarOrCardGlass(v);
+    else {
+        UIVisualEffectView *g = objc_getAssociatedObject(v, kXZChromeGlassKey);
+        if (g && !g.hidden) g.hidden = YES;
+    }
+}
 %end
 %end
 
@@ -1144,8 +1225,18 @@ static void xzForceBarOrCardGlass(UIView *view) {
 
 %group XZFeedDetailSearchBarContainer
 %hook TTKFeedDetailSearchBarContainer
-- (void)didMoveToWindow { %orig; xzForceBarOrCardGlass((UIView *)self); }
-- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+- (void)didMoveToWindow {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (XZPref(XZKeyGlass)) xzClearViewBgIfNeeded(v, NO);
+    if (!xzContainsDedicatedInnerBar(v, 0)) xzForceBarOrCardGlass(v);
+}
+- (void)layoutSubviews {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (XZPref(XZKeyGlass)) xzClearViewBgIfNeeded(v, NO);
+    if (!xzContainsDedicatedInnerBar(v, 0)) xzForceBarOrCardGlass(v);
+}
 %end
 %end
 
@@ -1156,10 +1247,27 @@ static void xzForceBarOrCardGlass(UIView *view) {
 %end
 %end
 
-%group XZNavImageItem
-%hook TUXNavBarImageItemView
-- (void)didMoveToWindow { %orig; xzForceIconGlassPod((UIView *)self); }
-- (void)layoutSubviews { %orig; xzForceIconGlassPod((UIView *)self); }
+%group XZTuxNavBarIcons
+%hook TUXNavBar
+- (void)layoutSubviews {
+    %orig;
+    if (!XZPref(XZKeyGlass)) return;
+    @try {
+        id starts = [self valueForKey:@"_startPositionViews"];
+        if ([starts isKindOfClass:NSArray.class]) {
+            for (id item in (NSArray *)starts) {
+                if ([item isKindOfClass:UIView.class]) xzForceIconGlassPod((UIView *)item);
+            }
+        }
+        id ends = [self valueForKey:@"_endPositionViews"];
+        if ([ends isKindOfClass:NSArray.class]) {
+            for (id item in (NSArray *)ends) {
+                if ([item isKindOfClass:UIView.class]) xzForceIconGlassPod((UIView *)item);
+            }
+        }
+    } @catch (__unused NSException *ex) {
+    }
+}
 %end
 %end
 
@@ -1167,19 +1275,31 @@ static void xzForceBarOrCardGlass(UIView *view) {
 %hook TTKFeedBottomBarContainerView
 - (void)didMoveToWindow {
     %orig;
+    UIView *v = (UIView *)self;
     UIView *bg = xzSafeIvarView(self, @"_coloredBackgroundView");
     if (bg && !bg.hidden) { xzClearViewBgIfNeeded(bg, NO); bg.hidden = YES; }
     UIView *sep = xzSafeIvarView(self, @"_separationView");
     if (sep && !sep.hidden) sep.hidden = YES;
-    xzForceBarOrCardGlass((UIView *)self);
+    if (XZPref(XZKeyGlass)) xzClearViewBgIfNeeded(v, NO);
+    if (!xzContainsDedicatedInnerBar(v, 0)) xzForceBarOrCardGlass(v);
+    else {
+        UIVisualEffectView *g = objc_getAssociatedObject(v, kXZChromeGlassKey);
+        if (g && !g.hidden) g.hidden = YES;
+    }
 }
 - (void)layoutSubviews {
     %orig;
+    UIView *v = (UIView *)self;
     UIView *bg = xzSafeIvarView(self, @"_coloredBackgroundView");
     if (bg && !bg.hidden) { xzClearViewBgIfNeeded(bg, NO); bg.hidden = YES; }
     UIView *sep = xzSafeIvarView(self, @"_separationView");
     if (sep && !sep.hidden) sep.hidden = YES;
-    xzForceBarOrCardGlass((UIView *)self);
+    if (XZPref(XZKeyGlass)) xzClearViewBgIfNeeded(v, NO);
+    if (!xzContainsDedicatedInnerBar(v, 0)) xzForceBarOrCardGlass(v);
+    else {
+        UIVisualEffectView *g = objc_getAssociatedObject(v, kXZChromeGlassKey);
+        if (g && !g.hidden) g.hidden = YES;
+    }
 }
 %end
 %end
@@ -1460,13 +1580,13 @@ static void xzForceCommentTextBgRecursive(UIView *node, NSInteger depth) {
 - (void)didMoveToWindow {
     %orig;
     UIView *bg = xzSafeIvarView(self, @"_inputBackgroundView");
-    if (bg) xzApplyChromeGlass(bg, NO, YES);
-    else xzGlassInputPillsSoon((UIView *)self);
+    if (bg) xzForceGlassPill(bg);
+    else xzGlassInputPills((UIView *)self, 0);
 }
 - (void)layoutSubviews {
     %orig;
     UIView *bg = xzSafeIvarView(self, @"_inputBackgroundView");
-    if (bg) xzApplyChromeGlass(bg, NO, YES);
+    if (bg) xzForceGlassPill(bg);
     else xzGlassInputPills((UIView *)self, 0);
 }
 %end
@@ -1474,8 +1594,307 @@ static void xzForceCommentTextBgRecursive(UIView *node, NSInteger depth) {
 
 %group XZGBLStarCommentInput
 %hook GBLStarCommentInputView
-- (void)didMoveToWindow { %orig; xzGlassInputPillsSoon((UIView *)self); }
+- (void)didMoveToWindow { %orig; xzGlassInputPills((UIView *)self, 0); }
 - (void)layoutSubviews { %orig; xzGlassInputPills((UIView *)self, 0); }
+%end
+%end
+
+// ============================================================================
+// TikTok LIVE Room UI Backgrounds (GBL / IESLive / TikTokLive HUD capsules,
+// streamer profile pill, viewer count pill, ranking/topic/goal pills,
+// bottom "Add comment..." pill, and bottom toolbar circular icon buttons)
+// ============================================================================
+static void xzGlassLiveHUDSubtree(UIView *node, NSInteger depth) {
+    if (!node || depth > 3 || node.hidden || node.alpha < 0.05 || !XZPref(XZKeyGlass)) return;
+    if ([node isKindOfClass:UILabel.class] || [node isKindOfClass:UIImageView.class] || [node isKindOfClass:UIVisualEffectView.class]) {
+        return;
+    }
+    NSString *cls = NSStringFromClass(node.class);
+    if ([cls containsString:@"Avatar"] || [cls containsString:@"Lottie"] || [cls containsString:@"Webp"] || [cls hasPrefix:@"XZ"]) {
+        return;
+    }
+    CGSize s = node.bounds.size;
+    BOOL pillSized = (s.width >= 24.0 && s.width <= 380.0 && s.height >= 20.0 && s.height <= 58.0);
+    BOOL rounded = (node.layer.cornerRadius >= 6.0) || (pillSized && fabs(s.width - s.height) <= 6.0 && node.clipsToBounds);
+    if (pillSized && rounded) {
+        BOOL hasGrad = NO;
+        for (CALayer *ly in node.layer.sublayers) {
+            if ([ly isKindOfClass:CAGradientLayer.class] && !ly.hidden && ly.bounds.size.width >= s.width * 0.75) {
+                hasGrad = YES;
+                break;
+            }
+        }
+        UIColor *bg = xzCaptureOriginalColor(node, objc_getAssociatedObject(node, kXZChromeGlassKey));
+        if (xzIsVisibleColor(bg)) {
+            xzApplyChromeGlass(node, fabs(s.width - s.height) <= 6.0, NO);
+            return;
+        } else if (hasGrad) {
+            xzForceBarOrCardGlass(node);
+            return;
+        }
+    }
+    for (UIView *sub in node.subviews) {
+        xzGlassLiveHUDSubtree(sub, depth + 1);
+    }
+}
+
+%group XZLiveRoomProfile
+%hook GBLRoomProfileView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *bg = xzSafeIvarView(self, @"_backgroundView");
+    if (bg) xzForceGlassPill(bg);
+    UIView *follow = xzSafeIvarView(self, @"_followButton");
+    if (follow) xzApplyChromeGlass(follow, NO, NO);
+}
+- (void)layoutSubviews {
+    %orig;
+    UIView *bg = xzSafeIvarView(self, @"_backgroundView");
+    if (bg) xzForceGlassPill(bg);
+    UIView *follow = xzSafeIvarView(self, @"_followButton");
+    if (follow) xzApplyChromeGlass(follow, NO, NO);
+}
+%end
+%end
+
+%group XZLiveProfileFollowBtn
+%hook GBLRoomProfileFollowButton
+- (void)layoutSubviews {
+    %orig;
+    UIView *gen = xzSafeIvarView(self, @"_generalFollowButton");
+    UIView *biz = xzSafeIvarView(self, @"_businessFollowButton");
+    if (gen) xzApplyChromeGlass(gen, NO, NO);
+    if (biz) xzApplyChromeGlass(biz, NO, NO);
+    if (!gen && !biz) xzApplyChromeGlass((UIView *)self, NO, NO);
+}
+%end
+%end
+
+%group XZLiveFollowBtn
+%hook TTKLiveFollowButtonView
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
+%group XZSwiftLiveFollowBtn
+%hook _TtC18TikTokLiveBusiness23TTKLiveFollowButtonView
+- (void)layoutSubviews { %orig; xzApplyChromeGlass((UIView *)self, NO, NO); }
+%end
+%end
+
+%group XZLiveAudienceEnter
+%hook IESLiveMTAudienceListEnterView
+- (void)layoutSubviews {
+    %orig;
+    if (XZPref(XZKeyGlass)) {
+        @try {
+            id gl = [self valueForKey:@"_gradientLayer"];
+            if ([gl isKindOfClass:CALayer.class]) ((CALayer *)gl).hidden = YES;
+        } @catch (__unused NSException *ex) {}
+        UIView *boostGrad = xzSafeIvarView(self, @"_boostBgGradientView");
+        if (boostGrad && !boostGrad.hidden) boostGrad.hidden = YES;
+    }
+    UIView *bg = xzSafeIvarView(self, @"_bgview");
+    if (bg && bg.bounds.size.width >= 20.0) xzForceGlassPill(bg);
+    else xzForceGlassPill((UIView *)self);
+}
+%end
+%end
+
+%group XZLiveRankMarquee
+%hook IESLiveAnchorRankEntranceMarqueeView
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZLiveTopicEntrance
+%hook IESLiveTopicEntranceView
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZLiveViewerGoal
+%hook GBLSuperFanViewerGoalView
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZLiveGradientCapsule
+%hook _TtC23GBLBizRevenueGrowthImplP33_AE27A7F602914EB913AA3186D3DDFFBB19GradientCapsuleView
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZLiveCommentEntranceView
+%hook GBLCommentEntranceView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *target = xzSafeIvarView(self, @"_backgroundSalverView") ?: xzSafeIvarView(self, @"_contentView") ?: (UIView *)self;
+    xzForceGlassPill(target);
+}
+- (void)layoutSubviews {
+    %orig;
+    UIView *target = xzSafeIvarView(self, @"_backgroundSalverView") ?: xzSafeIvarView(self, @"_contentView") ?: (UIView *)self;
+    xzForceGlassPill(target);
+}
+%end
+%end
+
+%group XZLiveCommentEntranceBtn
+%hook GBLCommentEntranceButton
+- (void)didMoveToWindow { %orig; xzForceGlassPill((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceGlassPill((UIView *)self); }
+%end
+%end
+
+%group XZLiveFakeCommentView
+%hook GBLFakeCommentView
+- (void)layoutSubviews {
+    %orig;
+    UIView *target = xzSafeIvarView(self, @"_contentView") ?: (UIView *)self;
+    xzForceGlassPill(target);
+}
+%end
+%end
+
+static void xzGlassLiveToolbarCell(UIView *cell) {
+    if (!cell || cell.hidden) return;
+    UIView *shadow = xzSafeIvarView(cell, @"_shadowView");
+    if (shadow && shadow.bounds.size.width >= 20.0) {
+        if (shadow.hidden) shadow.hidden = NO;
+        xzForceIconGlassPod(shadow);
+        return;
+    }
+    UIView *subContent = xzSafeIvarView(cell, @"_subContentView") ?: xzSafeIvarView(cell, @"containerView");
+    if (subContent && subContent.bounds.size.width >= 20.0) {
+        xzForceIconGlassPod(subContent);
+    } else {
+        xzForceIconGlassPod(cell);
+    }
+}
+
+%group XZLiveToolbarCell
+%hook GBLToolbarItemCell
+- (void)didMoveToWindow { %orig; xzGlassLiveToolbarCell((UIView *)self); }
+- (void)layoutSubviews { %orig; xzGlassLiveToolbarCell((UIView *)self); }
+%end
+%end
+
+%group XZLiveGuideToolbarCell
+%hook GBLGuideToolbarItemCell
+- (void)didMoveToWindow { %orig; xzGlassLiveToolbarCell((UIView *)self); }
+- (void)layoutSubviews { %orig; xzGlassLiveToolbarCell((UIView *)self); }
+%end
+%end
+
+%group XZLiveEnhanceToolbarCell
+%hook GBLEnhanceToolbarItemCell
+- (void)didMoveToWindow { %orig; xzGlassLiveToolbarCell((UIView *)self); }
+- (void)layoutSubviews { %orig; xzGlassLiveToolbarCell((UIView *)self); }
+%end
+%end
+
+%group XZLiveGiftToolbarCell
+%hook _TtC21GBLBizFundamentalImpl21GiftToolbarButtonCell
+- (void)didMoveToWindow { %orig; xzGlassLiveToolbarCell((UIView *)self); }
+- (void)layoutSubviews { %orig; xzGlassLiveToolbarCell((UIView *)self); }
+%end
+%end
+
+%group XZLiveSpeedGiftBtn
+%hook IESLiveMTSpeedGiftButton
+- (void)layoutSubviews { %orig; xzForceIconGlassPod((UIView *)self); }
+%end
+%end
+
+%group XZLiveCapsuleCell
+%hook GBLStandardCapsuleCollectionViewCell
+- (void)layoutSubviews {
+    %orig;
+    UIView *cc = xzSafeIvarView(self, @"_contentContainer");
+    if (cc) xzForceBarOrCardGlass(cc);
+}
+%end
+%end
+
+static void xzTryGlassLiveContainerAddition(id containerObj, UIView *addedView, NSString *viewType) {
+    if (!addedView || !XZPref(XZKeyGlass)) return;
+    NSString *cType = nil;
+    @try {
+        id vt = [containerObj valueForKey:@"_viewType"];
+        if ([vt isKindOfClass:NSString.class]) cType = (NSString *)vt;
+    } @catch (__unused NSException *ex) {}
+    if ((cType && [cType localizedCaseInsensitiveContainsString:@"publicscreen"])
+        || (viewType && [viewType localizedCaseInsensitiveContainsString:@"publicscreen"])) {
+        return;
+    }
+    __weak UIView *weakAdded = addedView;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *v = weakAdded;
+        if (v && v.window) xzGlassLiveHUDSubtree(v, 0);
+    });
+}
+
+%group XZLiveLayoutContainer
+%hook IESLiveLayoutBaseContainer
+- (void)addPluginview:(UIView *)view {
+    %orig;
+    xzTryGlassLiveContainerAddition(self, view, nil);
+}
+- (void)addSubview:(UIView *)view viewType:(NSString *)type {
+    %orig;
+    xzTryGlassLiveContainerAddition(self, view, type);
+}
+- (void)addSubview:(UIView *)view viewType:(NSString *)type size:(CGSize)sz {
+    %orig;
+    xzTryGlassLiveContainerAddition(self, view, type);
+}
+- (void)addSubview:(UIView *)view viewType:(NSString *)type insets:(UIEdgeInsets)ins {
+    %orig;
+    xzTryGlassLiveContainerAddition(self, view, type);
+}
+- (void)addSubview:(UIView *)view viewType:(NSString *)type insets:(UIEdgeInsets)ins size:(CGSize)sz {
+    %orig;
+    xzTryGlassLiveContainerAddition(self, view, type);
+}
+%end
+%end
+
+// Share sheet action & platform icon circles -> Liquid Glass pods!
+static void xzGlassShareCellIconContainer(UIView *cell) {
+    if (!cell || !XZPref(XZKeyGlass)) return;
+    UIView *root = [cell isKindOfClass:UICollectionViewCell.class] ? ((UICollectionViewCell *)cell).contentView : cell;
+    for (UIView *sub in root.subviews) {
+        if (sub.hidden || [sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIVisualEffectView.class]) continue;
+        CGSize s = sub.bounds.size;
+        if (s.width >= 38.0 && s.width <= 64.0 && fabs(s.width - s.height) <= 6.0 && sub.layer.cornerRadius >= 12.0) {
+            if (![sub isKindOfClass:UIImageView.class]) {
+                xzForceIconGlassPod(sub);
+            }
+            return;
+        }
+    }
+}
+
+%group XZShareActionV2Cell
+%hook TTKSharePanelActionV2Cell
+- (void)layoutSubviews {
+    %orig;
+    UIView *rounded = xzSafeIvarView(self, @"_roundedBackgroundView");
+    if (rounded) xzForceBarOrCardGlass(rounded);
+}
+%end
+%end
+
+%group XZShareGridCell
+%hook TTKShareGridCell
+- (void)layoutSubviews { %orig; xzGlassShareCellIconContainer((UIView *)self); }
+%end
+%end
+
+%group XZSharePlatformsCell
+%hook AWEShareVideoPlatformsCollectionViewCell
+- (void)layoutSubviews { %orig; xzGlassShareCellIconContainer((UIView *)self); }
 %end
 %end
 
@@ -1517,16 +1936,16 @@ static void xzForceCommentTextBgRecursive(UIView *node, NSInteger depth) {
 
 %ctor {
     %init;
-    if (NSClassFromString(@"TUXNavBarIconButtonItemView")) %init(XZNavIcon);
-    if (NSClassFromString(@"TUXNavBarImageItemView")) %init(XZNavImageItem);
-    if (NSClassFromString(@"TUXNavBarCloseItemView")) %init(XZNavClose);
+    if (objc_getClass("_TtC8TUXSwift27TUXNavBarIconButtonItemView")) %init(XZTuxSwiftNavIcon);
+    if (objc_getClass("_TtC8TUXSwift22TUXNavBarCloseItemView")) %init(XZTuxSwiftNavClose);
+    if (objc_getClass("_TtC8TUXSwift22TUXNavBarImageItemView")) %init(XZTuxSwiftNavImage);
+    if (NSClassFromString(@"TUXNavBarPositionButton")) %init(XZTuxNavPosBtn);
+    if (NSClassFromString(@"TUXNavBar")) %init(XZTuxNavBarIcons);
     if (NSClassFromString(@"TTKCustomBackButton")) %init(XZBackBtn);
-    if (NSClassFromString(@"TTKSearchEntranceButton")) %init(XZSearchEnt);
     if (NSClassFromString(@"TTKFeedDetailSearchButton")) %init(XZDetailSearch);
     if (NSClassFromString(@"TTKAgeGateV2NavButton")) %init(XZAgeNav);
     if (NSClassFromString(@"TTKECAnchorPanelCloseButton")) %init(XZAnchorClose);
-    if (NSClassFromString(@"AWELiveFeedEntranceView")) %init(XZLiveFeedEnt);
-    if (NSClassFromString(@"TTKStudioFeedEntranceView")) %init(XZStudioFeedEnt);
+    if (NSClassFromString(@"TTKShareDismissButton")) %init(XZShareDismissBtn);
     if (NSClassFromString(@"TUXSearchBar")) %init(XZTuxSearch);
     if (NSClassFromString(@"AWESearchBar")) %init(XZAweSearch);
     if (NSClassFromString(@"AWECommonSearchBar")) %init(XZCommonSearch);
@@ -1558,6 +1977,10 @@ static void xzForceCommentTextBgRecursive(UIView *node, NSInteger depth) {
     if (NSClassFromString(@"TTKAnchorCarouselView")) %init(XZAnchorCarousel);
     if (NSClassFromString(@"TTKFeedAnchorCommonTemplateCustomView")) %init(XZFeedAnchorCustom);
     if (NSClassFromString(@"TTKFeedBottomTagView")) %init(XZFeedBottomTag);
+    if (objc_getClass("_TtC23TikTokFeedPlatformBasicP33_99B31DCD23A165A5319F1118DE52E3B017BannerBodyControl")) %init(XZStdBannerBodyControl);
+    if (objc_getClass("_TtC23TikTokFeedPlatformBasic18ButtonTemplateView")) %init(XZStdButtonTemplateView);
+    if (objc_getClass("_TtC23TikTokFeedPlatformBasic20StandardAnchorV2View")) %init(XZStdAnchorV2View);
+    if (objc_getClass("_TtC23TikTokFeedPlatformBasic21TagSlotDrivenHostView")) %init(XZStdTagSlotHostView);
     if (NSClassFromString(@"TTKFeedBottomBarContainerView")) %init(XZFeedBottomBarContainer);
     if (NSClassFromString(@"TTKFeedBaseBottomBarView")) %init(XZFeedBaseBottomBar);
     if (NSClassFromString(@"TTKFeedBaseBottomBannerView")) %init(XZFeedBaseBottomBanner);
@@ -1584,6 +2007,28 @@ static void xzForceCommentTextBgRecursive(UIView *node, NSInteger depth) {
     if (NSClassFromString(@"TTKCommentInputTextView")) %init(XZCommentInputText);
     if (NSClassFromString(@"GBLCommentInputBarView")) %init(XZGBLCommentInput);
     if (NSClassFromString(@"GBLStarCommentInputView")) %init(XZGBLStarCommentInput);
+    if (NSClassFromString(@"GBLRoomProfileView")) %init(XZLiveRoomProfile);
+    if (NSClassFromString(@"GBLRoomProfileFollowButton")) %init(XZLiveProfileFollowBtn);
+    if (NSClassFromString(@"TTKLiveFollowButtonView")) %init(XZLiveFollowBtn);
+    if (objc_getClass("_TtC18TikTokLiveBusiness23TTKLiveFollowButtonView")) %init(XZSwiftLiveFollowBtn);
+    if (NSClassFromString(@"IESLiveMTAudienceListEnterView")) %init(XZLiveAudienceEnter);
+    if (NSClassFromString(@"IESLiveAnchorRankEntranceMarqueeView")) %init(XZLiveRankMarquee);
+    if (NSClassFromString(@"IESLiveTopicEntranceView")) %init(XZLiveTopicEntrance);
+    if (NSClassFromString(@"GBLSuperFanViewerGoalView")) %init(XZLiveViewerGoal);
+    if (objc_getClass("_TtC23GBLBizRevenueGrowthImplP33_AE27A7F602914EB913AA3186D3DDFFBB19GradientCapsuleView")) %init(XZLiveGradientCapsule);
+    if (NSClassFromString(@"GBLCommentEntranceView")) %init(XZLiveCommentEntranceView);
+    if (NSClassFromString(@"GBLCommentEntranceButton")) %init(XZLiveCommentEntranceBtn);
+    if (NSClassFromString(@"GBLFakeCommentView")) %init(XZLiveFakeCommentView);
+    if (NSClassFromString(@"GBLToolbarItemCell")) %init(XZLiveToolbarCell);
+    if (NSClassFromString(@"GBLGuideToolbarItemCell")) %init(XZLiveGuideToolbarCell);
+    if (NSClassFromString(@"GBLEnhanceToolbarItemCell")) %init(XZLiveEnhanceToolbarCell);
+    if (objc_getClass("_TtC21GBLBizFundamentalImpl21GiftToolbarButtonCell")) %init(XZLiveGiftToolbarCell);
+    if (NSClassFromString(@"IESLiveMTSpeedGiftButton")) %init(XZLiveSpeedGiftBtn);
+    if (NSClassFromString(@"GBLStandardCapsuleCollectionViewCell")) %init(XZLiveCapsuleCell);
+    if (NSClassFromString(@"IESLiveLayoutBaseContainer")) %init(XZLiveLayoutContainer);
+    if (NSClassFromString(@"TTKSharePanelActionV2Cell")) %init(XZShareActionV2Cell);
+    if (NSClassFromString(@"TTKShareGridCell")) %init(XZShareGridCell);
+    if (NSClassFromString(@"AWEShareVideoPlatformsCollectionViewCell")) %init(XZSharePlatformsCell);
     if (objc_getClass("_TtC16TikTokNoticeImpl29BulletinBoardCommentInputView")) %init(XZBulletinCommentInput);
     if (objc_getClass("_TtC17TikTokIMImplSwift27ChatInputPlainContainerView")) %init(XZIMChatInputContainer);
     if (objc_getClass("_TtC17TikTokIMImplSwift18ChatInputStageView")) %init(XZIMChatInputStage);
