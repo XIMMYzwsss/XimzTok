@@ -61,17 +61,53 @@ static BOOL xzInsideExcludedArea(UIView *view) {
     return NO;
 }
 
-static BOOL xzAlreadyNativeGlass(UIView *view) {
+// Detect whether TikTok ALREADY installed its own native TUXLiquidGlassView / UIGlassEffect
+// on or inside this view (e.g. "Edit profile" / "Share profile" buttons on My Profile!).
+// If so, we hide our own glass pane so there are NEVER 2 stacked Liquid Glasses!
+static BOOL xzHasDescendantNativeGlass(UIView *node, UIView *ourGlass, NSInteger depth) {
+    if (!node || depth > 2) return NO;
+    Class glassEffectCls = NSClassFromString(@"UIGlassEffect");
+    for (UIView *sub in node.subviews) {
+        if (sub == ourGlass || sub.hidden || sub.alpha < 0.02) continue;
+        NSString *cls = NSStringFromClass(sub.class);
+        if ([cls containsString:@"LiquidGlass"]) return YES;
+        if (glassEffectCls && [sub isKindOfClass:UIVisualEffectView.class]) {
+            UIVisualEffect *eff = ((UIVisualEffectView *)sub).effect;
+            if (eff && [eff isKindOfClass:glassEffectCls]) return YES;
+        }
+        if (xzHasDescendantNativeGlass(sub, ourGlass, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static BOOL xzAlreadyNativeGlass(UIView *view, UIView *ourGlass) {
     if ([view respondsToSelector:@selector(isLiquidGlassEnabled)]) {
         if (((BOOL (*)(id, SEL))objc_msgSend)(view, @selector(isLiquidGlassEnabled))) {
             return YES;
         }
     }
-    return NO;
+    SEL cfgSel = NSSelectorFromString(@"liquidGlassConfiguration");
+    if ([view respondsToSelector:cfgSel]) {
+        id cfg = ((id (*)(id, SEL))objc_msgSend)(view, cfgSel);
+        if (cfg != nil) return YES;
+    }
+    return xzHasDescendantNativeGlass(view, ourGlass, 0);
 }
 
 static BOOL xzIsVisibleColor(UIColor *color) {
     return color && CGColorGetAlpha(color.CGColor) >= 0.03;
+}
+
+// Guarded background clearing so iOS 26+ ObservationTracking inside layoutSubviews is NEVER dirtied
+// when the view is already clear!
+static void xzClearViewBgIfNeeded(UIView *view, BOOL clearBorder) {
+    if (!view) return;
+    if (xzIsVisibleColor(view.backgroundColor)) view.backgroundColor = UIColor.clearColor;
+    if (view.layer.backgroundColor && CGColorGetAlpha(view.layer.backgroundColor) >= 0.02) {
+        view.layer.backgroundColor = UIColor.clearColor.CGColor;
+    }
+    if (clearBorder && view.layer.borderWidth != 0.0) view.layer.borderWidth = 0.0;
+    if (view.opaque) view.opaque = NO;
 }
 
 static BOOL gClearingBgImage;
@@ -239,11 +275,7 @@ static void xzClearBackdropSubviews(UIView *view, UIView *glass) {
             continue;
         }
         if (sub.bounds.size.width >= size.width * 0.85 && sub.bounds.size.height >= size.height * 0.75) {
-            if (xzIsVisibleColor(sub.backgroundColor) || (sub.layer.backgroundColor && CGColorGetAlpha(sub.layer.backgroundColor) >= 0.12)) {
-                sub.backgroundColor = UIColor.clearColor;
-                sub.layer.backgroundColor = UIColor.clearColor.CGColor;
-                sub.opaque = NO;
-            }
+            xzClearViewBgIfNeeded(sub, NO);
         }
     }
 }
@@ -251,31 +283,81 @@ static void xzClearBackdropSubviews(UIView *view, UIView *glass) {
 // Prevent ever stacking a second liquid glass capsule inside an ancestor that already has glass.
 static BOOL xzHasAncestorGlass(UIView *view) {
     for (UIView *walk = view.superview; walk; walk = walk.superview) {
-        if (objc_getAssociatedObject(walk, kXZChromeGlassKey)) return YES;
+        UIVisualEffectView *ag = objc_getAssociatedObject(walk, kXZChromeGlassKey);
+        if (ag && !ag.hidden) return YES;
         NSString *name = NSStringFromClass(walk.class);
         if ([name containsString:@"LiquidGlass"] || [name isEqualToString:@"TTKTabBar"]) return YES;
     }
     return NO;
 }
 
+static BOOL xzIsStandaloneIconButtonCandidate(UIView *view) {
+    if (![view isKindOfClass:UIButton.class]) return NO;
+    UIButton *btn = (UIButton *)view;
+    CGSize s = btn.bounds.size;
+    if (s.width < 24.0 || s.height < 24.0 || s.width > 54.0 || s.height > 54.0) return NO;
+    if (fabs(s.width - s.height) > 12.0) return NO;
+    if (btn.currentTitle.length > 0 || [btn titleForState:UIControlStateNormal].length > 0) return NO;
+    BOOL hasIcon = (btn.currentImage != nil || [btn imageForState:UIControlStateNormal] != nil);
+    if (!hasIcon) {
+        for (UIView *sub in btn.subviews) {
+            if ([sub isKindOfClass:UIImageView.class] && ((UIImageView *)sub).image != nil) {
+                hasIcon = YES;
+                break;
+            }
+        }
+    }
+    if (!hasIcon) return NO;
+
+    // Only wrap standalone nav / top-bar / sheet-header / floating icon buttons — never inline
+    // table/collection cell buttons (like tiny hearts next to individual comments) or keyboard bars!
+    BOOL inHeaderOrNav = NO;
+    for (UIView *w = btn.superview; w; w = w.superview) {
+        if ([w isKindOfClass:UITableViewCell.class] || [w isKindOfClass:UICollectionViewCell.class]) {
+            return NO;
+        }
+        NSString *wn = NSStringFromClass(w.class);
+        if ([wn containsString:@"CommentInput"] || [wn containsString:@"FakeInputBar"] || [wn containsString:@"ChatInput"]) {
+            return NO;
+        }
+        if ([w isKindOfClass:UINavigationBar.class]
+            || [wn containsString:@"NavBar"]
+            || [wn containsString:@"NavigationBar"]
+            || [wn containsString:@"TopBar"]
+            || [wn containsString:@"TitleBar"]
+            || [wn containsString:@"HeaderView"]) {
+            inHeaderOrNav = YES;
+        }
+    }
+    if (inHeaderOrNav) return YES;
+    if (btn.window) {
+        CGRect inWin = [btn convertRect:btn.bounds toView:btn.window];
+        if (inWin.origin.y >= 20.0 && inWin.origin.y <= 128.0) return YES;
+    }
+    return NO;
+}
+
+static void xzForceIconGlassPod(UIView *view);
+
 static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
-    // Universal fix: do NOT bail out when view.window == nil! Cached/reused view controllers
-    // (such as re-entering someone's Profile) lay out their Follow/Message buttons offscreen
-    // before moving into UIWindow, and never trigger layoutSubviews again once attached.
     if (!view || view.hidden || view.alpha < 0.05) return;
-    if (xzInsideExcludedArea(view)) {
-        UIVisualEffectView *existing = objc_getAssociatedObject(view, kXZChromeGlassKey);
-        if (existing) existing.hidden = YES;
-        return;
-    }
-
     UIVisualEffectView *glass = objc_getAssociatedObject(view, kXZChromeGlassKey);
-    if (!XZPref(XZKeyGlass)) {
-        if (glass) glass.hidden = YES;
+    if (xzInsideExcludedArea(view)) {
+        if (glass && !glass.hidden) glass.hidden = YES;
         return;
     }
 
-    if (!glass && (xzAlreadyNativeGlass(view) || xzHasAncestorGlass(view))) return;
+    if (!XZPref(XZKeyGlass)) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        return;
+    }
+
+    // Never double-stack glass if TikTok added its own TUXLiquidGlassView (fixes My Profile double glass!)
+    // or if an ancestor already has Liquid Glass!
+    if (xzAlreadyNativeGlass(view, glass) || xzHasAncestorGlass(view)) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        return;
+    }
 
     CGSize size = view.bounds.size;
     if (size.width < 20 || size.height < 18) return;
@@ -287,13 +369,19 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 
     UIColor *origColor = xzCaptureOriginalColor(view, glass);
     if (!xzIsVisibleColor(origColor)) {
-        if (glass) glass.hidden = YES;
+        if (!search && xzIsStandaloneIconButtonCandidate(view)) {
+            xzForceIconGlassPod(view);
+            return;
+        }
+        if (glass && !glass.hidden) glass.hidden = YES;
         return;
     }
 
     UIColor *prevColor = objc_getAssociatedObject(view, kXZChromeTintColorKey);
     BOOL colorChanged = !prevColor || ![prevColor isEqual:origColor];
-    objc_setAssociatedObject(view, kXZChromeTintColorKey, origColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (colorChanged) {
+        objc_setAssociatedObject(view, kXZChromeTintColorKey, origColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 
     if (!glass) {
         glass = [[UIVisualEffectView alloc] initWithEffect:xzTintedGlassEffect(origColor)];
@@ -323,11 +411,8 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
         XZShapeGlass(glass, bounds.size.height * 0.5, isCapsule);
         objc_setAssociatedObject(view, kXZChromeFrameKey, [NSValue valueWithCGRect:bounds], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    glass.hidden = NO;
-    view.backgroundColor = UIColor.clearColor;
-    view.layer.backgroundColor = UIColor.clearColor.CGColor;
-    view.layer.borderWidth = 0;
-    view.opaque = NO;
+    if (glass.hidden) glass.hidden = NO;
+    xzClearViewBgIfNeeded(view, YES);
     xzClearBackdropSubviews(view, glass);
 
     NSString *clsName = NSStringFromClass(view.class);
@@ -353,8 +438,15 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 - (void)addSubview:(UIView *)subview {
     %orig;
     UIVisualEffectView *glass = objc_getAssociatedObject(self, kXZChromeGlassKey);
-    if (glass && subview != glass && glass.superview == self) {
-        [self sendSubviewToBack:glass];
+    if (glass && subview != glass) {
+        // If TikTok dynamically adds its own TUXLiquidGlassView after we attached ours, hide ours immediately!
+        if ([NSStringFromClass(subview.class) containsString:@"LiquidGlass"]) {
+            if (!glass.hidden) glass.hidden = YES;
+            return;
+        }
+        if (glass.superview == self && ((UIView *)self).subviews.firstObject != glass) {
+            [self sendSubviewToBack:glass];
+        }
     }
 }
 - (void)setBackgroundColor:(UIColor *)color {
@@ -435,10 +527,13 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 // (even when their default background is clear), while keeping feed right-rail Like/Comment/Fav/Share excluded!
 static void xzForceIconGlassPod(UIView *view) {
     if (!view || view.hidden || view.alpha < 0.05) return;
-    if (xzInsideExcludedArea(view) || xzHasAncestorGlass(view)) return;
     UIVisualEffectView *glass = objc_getAssociatedObject(view, kXZChromeGlassKey);
+    if (xzInsideExcludedArea(view) || xzHasAncestorGlass(view) || xzAlreadyNativeGlass(view, glass)) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        return;
+    }
     if (!XZPref(XZKeyGlass)) {
-        if (glass) glass.hidden = YES;
+        if (glass && !glass.hidden) glass.hidden = YES;
         return;
     }
     CGSize s = view.bounds.size;
@@ -457,7 +552,6 @@ static void xzForceIconGlassPod(UIView *view) {
     if (glass.superview != view) [view insertSubview:glass atIndex:0];
     else if (view.subviews.firstObject != glass) [view sendSubviewToBack:glass];
 
-    // Inset slightly only if the tap target is huge (>44pt square), otherwise wrap full bounds cleanly
     CGFloat podH = MIN(s.height, 40.0);
     CGFloat podW = (fabs(s.width - s.height) <= 10.0) ? podH : MIN(s.width, s.width - 2.0);
     CGRect podRect = CGRectMake((s.width - podW) * 0.5, (s.height - podH) * 0.5, podW, podH);
@@ -468,10 +562,8 @@ static void xzForceIconGlassPod(UIView *view) {
         XZShapeGlass(glass, podH * 0.5, !isCircle);
         objc_setAssociatedObject(view, kXZChromeFrameKey, [NSValue valueWithCGRect:podRect], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    glass.hidden = NO;
-    view.backgroundColor = UIColor.clearColor;
-    view.layer.backgroundColor = UIColor.clearColor.CGColor;
-    view.opaque = NO;
+    if (glass.hidden) glass.hidden = NO;
+    xzClearViewBgIfNeeded(view, NO);
     xzClearBackdropSubviews(view, glass);
 }
 
@@ -810,27 +902,23 @@ static void xzForceGlassPill(UIView *view) {
             XZShapeGlass(glass, bounds.size.height * 0.5, YES);
             objc_setAssociatedObject(view, kXZChromeFrameKey, [NSValue valueWithCGRect:bounds], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-    } else {
+    } else if (!CGRectEqualToRect(glass.frame, bounds)) {
         glass.frame = bounds;
     }
-    glass.hidden = NO;
-    view.backgroundColor = UIColor.clearColor;
-    view.layer.backgroundColor = UIColor.clearColor.CGColor;
-    view.layer.borderWidth = 0;
-    view.opaque = NO;
+    if (glass.hidden) glass.hidden = NO;
+    xzClearViewBgIfNeeded(view, YES);
     CGSize size = bounds.size;
     for (UIView *sub in view.subviews) {
         if (sub == glass || sub.hidden) continue;
         if ([sub isKindOfClass:UIVisualEffectView.class]) {
-            ((UIVisualEffectView *)sub).hidden = YES;
-            ((UIVisualEffectView *)sub).effect = nil;
+            UIVisualEffectView *vev = (UIVisualEffectView *)sub;
+            if (!vev.hidden) vev.hidden = YES;
+            if (vev.effect != nil) vev.effect = nil;
         } else if (![sub isKindOfClass:UILabel.class] && ![sub isKindOfClass:UIImageView.class]
                    && ![sub isKindOfClass:UIControl.class] && ![sub isKindOfClass:UITextView.class]
                    && ![sub isKindOfClass:UITextField.class]
                    && size.width > 0 && sub.bounds.size.width >= size.width * 0.85 && sub.bounds.size.height >= size.height * 0.75) {
-            sub.backgroundColor = UIColor.clearColor;
-            sub.layer.backgroundColor = UIColor.clearColor.CGColor;
-            sub.opaque = NO;
+            xzClearViewBgIfNeeded(sub, NO);
         }
     }
 }
@@ -949,18 +1037,45 @@ static void xzGlassFakeCommentBar(id fakeBarObj) {
 %end
 %end
 
-// Force pure see-through Liquid Glass on full-width video bottom bars (UCI Shows bar, Playlist bar,
-// Drama/Series bar) AND quick Playlist popup cards (TTKPlaylistPanelView._playListView / _playNextView)!
+// Force pure see-through Liquid Glass on full-width video bottom bars ("Search · ...", "Playlist · ...",
+// UCI Shows bar, Drama/Series bar) AND quick Playlist popup cards — hiding _backgroundGradientLayer!
+static void xzHideBarGradientLayers(id barObj, UIView *view, UIView *glass) {
+    if (barObj) {
+        @try {
+            id gl = [barObj valueForKey:@"_backgroundGradientLayer"];
+            if ([gl isKindOfClass:CALayer.class]) {
+                CALayer *ly = (CALayer *)gl;
+                if (!ly.hidden) ly.hidden = YES;
+                if (ly.opacity > 0.001f) ly.opacity = 0.0f;
+            }
+        } @catch (__unused NSException *ex) {
+        }
+    }
+    if (view) {
+        CGSize s = view.bounds.size;
+        for (CALayer *ly in view.layer.sublayers) {
+            if (ly == glass.layer || ly.hidden) continue;
+            if ([ly isKindOfClass:CAGradientLayer.class] && ly.bounds.size.width >= s.width * 0.80) {
+                ly.hidden = YES;
+                ly.opacity = 0.0f;
+            }
+        }
+    }
+}
+
 static void xzForceBarOrCardGlass(UIView *view) {
     if (!view || view.hidden || view.alpha < 0.05) return;
-    if (xzInsideExcludedArea(view) || xzHasAncestorGlass(view)) return;
     UIVisualEffectView *glass = objc_getAssociatedObject(view, kXZChromeGlassKey);
+    if (xzInsideExcludedArea(view) || xzHasAncestorGlass(view) || xzAlreadyNativeGlass(view, glass)) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        return;
+    }
     if (!XZPref(XZKeyGlass)) {
-        if (glass) glass.hidden = YES;
+        if (glass && !glass.hidden) glass.hidden = YES;
         return;
     }
     CGSize s = view.bounds.size;
-    if (s.width < 60.0 || s.height < 22.0 || s.height > 160.0) return;
+    if (s.width < 60.0 || s.height < 20.0 || s.height > 160.0) return;
 
     if (!glass) {
         glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
@@ -976,7 +1091,6 @@ static void xzForceBarOrCardGlass(UIView *view) {
     if (glass.superview != view) [view insertSubview:glass atIndex:0];
     else if (view.subviews.firstObject != glass) [view sendSubviewToBack:glass];
 
-    // If it spans edge-to-edge on screen, inset slightly (6pt) or match existing cornerRadius for a clean floating glass bar!
     BOOL edgeToEdge = (view.window && s.width >= view.window.bounds.size.width - 4.0 && view.layer.cornerRadius < 4.0);
     CGRect glassRect = edgeToEdge ? CGRectInset(view.bounds, 6.0, 2.0) : view.bounds;
     CGFloat radius = (view.layer.cornerRadius >= 6.0) ? view.layer.cornerRadius : MIN(16.0, glassRect.size.height * 0.5);
@@ -987,29 +1101,84 @@ static void xzForceBarOrCardGlass(UIView *view) {
         XZShapeGlass(glass, radius, isCapsule);
         objc_setAssociatedObject(view, kXZChromeFrameKey, [NSValue valueWithCGRect:glassRect], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    glass.hidden = NO;
-    view.backgroundColor = UIColor.clearColor;
-    view.layer.backgroundColor = UIColor.clearColor.CGColor;
-    view.opaque = NO;
+    if (glass.hidden) glass.hidden = NO;
+    xzHideBarGradientLayers(view, view, glass);
+    xzClearViewBgIfNeeded(view, NO);
     xzClearBackdropSubviews(view, glass);
 }
+
+%group XZFeedBaseBottomBar
+%hook TTKFeedBaseBottomBarView
+- (void)didMoveToWindow { %orig; xzForceBarOrCardGlass((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZFeedBaseBottomBanner
+%hook TTKFeedBaseBottomBannerView
+- (void)didMoveToWindow { %orig; xzForceBarOrCardGlass((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZFeedBannerTemplate
+%hook TTKFeedBannerTemplateView
+- (void)didMoveToWindow { %orig; xzForceBarOrCardGlass((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZPlaylistStdBanner
+%hook TTKPlaylistStandardBannerContainerView
+- (void)didMoveToWindow { %orig; xzForceBarOrCardGlass((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZFeedDetailSearchBar
+%hook TTKFeedDetailSearchBar
+- (void)didMoveToWindow { %orig; xzForceBarOrCardGlass((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZFeedDetailSearchBarContainer
+%hook TTKFeedDetailSearchBarContainer
+- (void)didMoveToWindow { %orig; xzForceBarOrCardGlass((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZVisualSearchFeedbar
+%hook TTKVisualSearchFeedbarBottomBarView
+- (void)didMoveToWindow { %orig; xzForceBarOrCardGlass((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceBarOrCardGlass((UIView *)self); }
+%end
+%end
+
+%group XZNavImageItem
+%hook TUXNavBarImageItemView
+- (void)didMoveToWindow { %orig; xzForceIconGlassPod((UIView *)self); }
+- (void)layoutSubviews { %orig; xzForceIconGlassPod((UIView *)self); }
+%end
+%end
 
 %group XZFeedBottomBarContainer
 %hook TTKFeedBottomBarContainerView
 - (void)didMoveToWindow {
     %orig;
     UIView *bg = xzSafeIvarView(self, @"_coloredBackgroundView");
-    if (bg) { bg.backgroundColor = UIColor.clearColor; bg.hidden = YES; }
+    if (bg && !bg.hidden) { xzClearViewBgIfNeeded(bg, NO); bg.hidden = YES; }
     UIView *sep = xzSafeIvarView(self, @"_separationView");
-    if (sep) sep.hidden = YES;
+    if (sep && !sep.hidden) sep.hidden = YES;
     xzForceBarOrCardGlass((UIView *)self);
 }
 - (void)layoutSubviews {
     %orig;
     UIView *bg = xzSafeIvarView(self, @"_coloredBackgroundView");
-    if (bg) { bg.backgroundColor = UIColor.clearColor; bg.hidden = YES; }
+    if (bg && !bg.hidden) { xzClearViewBgIfNeeded(bg, NO); bg.hidden = YES; }
     UIView *sep = xzSafeIvarView(self, @"_separationView");
-    if (sep) sep.hidden = YES;
+    if (sep && !sep.hidden) sep.hidden = YES;
     xzForceBarOrCardGlass((UIView *)self);
 }
 %end
@@ -1349,6 +1518,7 @@ static void xzForceCommentTextBgRecursive(UIView *node, NSInteger depth) {
 %ctor {
     %init;
     if (NSClassFromString(@"TUXNavBarIconButtonItemView")) %init(XZNavIcon);
+    if (NSClassFromString(@"TUXNavBarImageItemView")) %init(XZNavImageItem);
     if (NSClassFromString(@"TUXNavBarCloseItemView")) %init(XZNavClose);
     if (NSClassFromString(@"TTKCustomBackButton")) %init(XZBackBtn);
     if (NSClassFromString(@"TTKSearchEntranceButton")) %init(XZSearchEnt);
@@ -1389,6 +1559,13 @@ static void xzForceCommentTextBgRecursive(UIView *node, NSInteger depth) {
     if (NSClassFromString(@"TTKFeedAnchorCommonTemplateCustomView")) %init(XZFeedAnchorCustom);
     if (NSClassFromString(@"TTKFeedBottomTagView")) %init(XZFeedBottomTag);
     if (NSClassFromString(@"TTKFeedBottomBarContainerView")) %init(XZFeedBottomBarContainer);
+    if (NSClassFromString(@"TTKFeedBaseBottomBarView")) %init(XZFeedBaseBottomBar);
+    if (NSClassFromString(@"TTKFeedBaseBottomBannerView")) %init(XZFeedBaseBottomBanner);
+    if (NSClassFromString(@"TTKFeedBannerTemplateView")) %init(XZFeedBannerTemplate);
+    if (NSClassFromString(@"TTKPlaylistStandardBannerContainerView")) %init(XZPlaylistStdBanner);
+    if (NSClassFromString(@"TTKFeedDetailSearchBar")) %init(XZFeedDetailSearchBar);
+    if (NSClassFromString(@"TTKFeedDetailSearchBarContainer")) %init(XZFeedDetailSearchBarContainer);
+    if (NSClassFromString(@"TTKVisualSearchFeedbarBottomBarView")) %init(XZVisualSearchFeedbar);
     if (NSClassFromString(@"TTKFeedPlaylistBarView")) %init(XZPlaylistBar);
     if (NSClassFromString(@"TTKFeedPlaylistBannerView")) %init(XZPlaylistBanner);
     if (NSClassFromString(@"TTKPlaylistPanelView")) %init(XZPlaylistPanelPopup);

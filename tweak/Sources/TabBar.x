@@ -92,11 +92,11 @@ static void xzHideChromeRecursive(UIView *node, UIView *bar) {
             && sub.bounds.size.width >= bar.bounds.size.width * 0.5;
 
         if (isBlurOrGlass || isHairline) {
-            if ([sub isKindOfClass:UIVisualEffectView.class]) {
+            if ([sub isKindOfClass:UIVisualEffectView.class] && ((UIVisualEffectView *)sub).effect != nil) {
                 ((UIVisualEffectView *)sub).effect = nil;
             }
-            sub.hidden = YES;
-            sub.alpha = 0;
+            if (!sub.hidden) sub.hidden = YES;
+            if (sub.alpha > 0.001) sub.alpha = 0;
             continue;
         }
 
@@ -105,9 +105,13 @@ static void xzHideChromeRecursive(UIView *node, UIView *bar) {
             && ![sub isKindOfClass:UIControl.class]
             && ![sub isKindOfClass:UILabel.class]
             && ![sub isKindOfClass:UIImageView.class]) {
-            sub.backgroundColor = UIColor.clearColor;
-            sub.opaque = NO;
-            sub.layer.backgroundColor = UIColor.clearColor.CGColor;
+            if (sub.backgroundColor && CGColorGetAlpha(sub.backgroundColor.CGColor) >= 0.01) {
+                sub.backgroundColor = UIColor.clearColor;
+            }
+            if (sub.opaque) sub.opaque = NO;
+            if (sub.layer.backgroundColor && CGColorGetAlpha(sub.layer.backgroundColor) >= 0.01) {
+                sub.layer.backgroundColor = UIColor.clearColor.CGColor;
+            }
         }
         xzHideChromeRecursive(sub, bar);
     }
@@ -126,11 +130,11 @@ static void xzHideSiblingGlass(UIView *bar) {
         if (!glassLike) continue;
         if (sibling.frame.size.width < barFrame.size.width * 0.6) continue;
         if (!CGRectIntersectsRect(CGRectInset(barFrame, -10.0, -24.0), sibling.frame)) continue;
-        if ([sibling isKindOfClass:UIVisualEffectView.class]) {
+        if ([sibling isKindOfClass:UIVisualEffectView.class] && ((UIVisualEffectView *)sibling).effect != nil) {
             ((UIVisualEffectView *)sibling).effect = nil;
         }
-        sibling.hidden = YES;
-        sibling.alpha = 0;
+        if (!sibling.hidden) sibling.hidden = YES;
+        if (sibling.alpha > 0.001) sibling.alpha = 0;
     }
 }
 
@@ -288,12 +292,23 @@ static void xzPlacePillAtButton(UIView *bar, UIView *pill, UIView *btn, BOOL ani
     CGFloat targetX = CGRectGetMidX(bf);
     CGFloat pillW = 72.0;
     xzSymmetricPillGeometry(owner, CGRectGetMidX(bf), &targetX, &pillW);
+    CGRect desiredBounds = CGRectMake(0, 0, pillW, pillH);
+    CGPoint desiredCenter = CGPointMake(targetX, targetY);
+    if (!animated
+        && fabs(pill.alpha - 1.0) < 0.01
+        && CGAffineTransformIsIdentity(pill.transform)
+        && fabs(pill.bounds.size.width - pillW) < 0.25
+        && fabs(pill.bounds.size.height - pillH) < 0.25
+        && fabs(pill.center.x - targetX) < 0.25
+        && fabs(pill.center.y - targetY) < 0.25) {
+        return;
+    }
     void (^apply)(void) = ^{
-        pill.alpha = 1.0;
-        pill.transform = CGAffineTransformIdentity;
-        pill.bounds = CGRectMake(0, 0, pillW, pillH);
-        pill.center = CGPointMake(targetX, targetY);
-        pill.layer.cornerRadius = pillH * 0.5;
+        if (fabs(pill.alpha - 1.0) > 0.01) pill.alpha = 1.0;
+        if (!CGAffineTransformIsIdentity(pill.transform)) pill.transform = CGAffineTransformIdentity;
+        if (!CGRectEqualToRect(pill.bounds, desiredBounds)) pill.bounds = desiredBounds;
+        if (!CGPointEqualToPoint(pill.center, desiredCenter)) pill.center = desiredCenter;
+        if (fabs(pill.layer.cornerRadius - pillH * 0.5) > 0.1) pill.layer.cornerRadius = pillH * 0.5;
     };
     if (animated) {
         [UIView animateWithDuration:0.28
@@ -395,31 +410,42 @@ static void xzUpdateTabBarGlass(UIView *bar) {
 
         NSArray<UIView *> *buttons = xzRealTabButtons(bar);
         if (!XZPref(XZKeyGlass)) {
-            leftGlass.hidden = YES;
-            plusGlass.hidden = YES;
-            rightGlass.hidden = YES;
-            pill.hidden = YES;
+            if (!leftGlass.hidden) leftGlass.hidden = YES;
+            if (!plusGlass.hidden) plusGlass.hidden = YES;
+            if (!rightGlass.hidden) rightGlass.hidden = YES;
+            if (!pill.hidden) pill.hidden = YES;
             return;
         }
 
         CGSize size = bar.bounds.size;
         if (size.width < 180 || size.height < 40) return;
 
-        bar.clipsToBounds = NO;
-        bar.backgroundColor = UIColor.clearColor;
-        bar.opaque = NO;
-        bar.layer.backgroundColor = UIColor.clearColor.CGColor;
+        if (bar.clipsToBounds) bar.clipsToBounds = NO;
+        if (bar.backgroundColor && CGColorGetAlpha(bar.backgroundColor.CGColor) >= 0.01) {
+            bar.backgroundColor = UIColor.clearColor;
+        }
+        if (bar.opaque) bar.opaque = NO;
+        if (bar.layer.backgroundColor && CGColorGetAlpha(bar.layer.backgroundColor) >= 0.01) {
+            bar.layer.backgroundColor = UIColor.clearColor.CGColor;
+        }
 
         xzHideChromeRecursive(bar, bar);
         xzHideSiblingGlass(bar);
 
-        // Keep glass panes at the back, selection pill right above them, buttons on top.
-        for (UIView *pane in @[leftGlass, plusGlass, rightGlass]) {
-            if (pane.superview != bar) [bar insertSubview:pane atIndex:0];
-            else [bar sendSubviewToBack:pane];
+        // Keep glass panes at indices 0..2 and selection pill at index 3 WITHOUT permuting
+        // bar.subviews on every layoutSubviews (which causes a 120Hz layout loop on iOS 26+)!
+        NSArray<UIView *> *orderedChrome = @[leftGlass, plusGlass, rightGlass, pill];
+        for (NSUInteger idx = 0; idx < orderedChrome.count; idx++) {
+            UIView *chromeView = orderedChrome[idx];
+            if (chromeView.superview != bar) {
+                [bar insertSubview:chromeView atIndex:(NSInteger)MIN(idx, bar.subviews.count)];
+            } else {
+                NSUInteger curIdx = [bar.subviews indexOfObjectIdenticalTo:chromeView];
+                if (curIdx != NSNotFound && curIdx >= orderedChrome.count) {
+                    [bar insertSubview:chromeView atIndex:(NSInteger)MIN(idx, bar.subviews.count - 1)];
+                }
+            }
         }
-        if (pill.superview != bar) [bar insertSubview:pill aboveSubview:rightGlass];
-        else [bar insertSubview:pill aboveSubview:leftGlass];
 
         CGFloat bottomInset = bar.safeAreaInsets.bottom;
         CGFloat contentHeight = MAX(48.0, size.height - bottomInset);
@@ -476,9 +502,11 @@ static void xzUpdateTabBarGlass(UIView *bar) {
             }
             objc_setAssociatedObject(bar, kXZTabBarLastFramesKey, frameSig, OBJC_ASSOCIATION_COPY_NONATOMIC);
         }
-        leftGlass.hidden = NO;
-        plusGlass.hidden = !isSplit || !plusBtn;
-        rightGlass.hidden = !isSplit;
+        if (leftGlass.hidden) leftGlass.hidden = NO;
+        BOOL hidePlus = (!isSplit || !plusBtn);
+        if (plusGlass.hidden != hidePlus) plusGlass.hidden = hidePlus;
+        BOOL hideRight = !isSplit;
+        if (rightGlass.hidden != hideRight) rightGlass.hidden = hideRight;
 
         // Attach pan gesture spanning Left -> Plus -> Right so the pill drags across all 4 nav tabs.
         if (!objc_getAssociatedObject(bar, kXZTabBarPanKey)) {
@@ -514,10 +542,10 @@ static void xzUpdateTabBarGlass(UIView *bar) {
                 selected = navButtons.firstObject;
             }
             objc_setAssociatedObject(bar, kXZTabBarSelectedBtnKey, selected, OBJC_ASSOCIATION_ASSIGN);
-            pill.hidden = NO;
+            if (pill.hidden) pill.hidden = NO;
             xzPlacePillAtButton(bar, pill, selected, NO);
         } else if (navButtons.count == 0) {
-            pill.hidden = YES;
+            if (!pill.hidden) pill.hidden = YES;
         }
 
         if (!gLoggedRealBar && laidOut >= 4) {
