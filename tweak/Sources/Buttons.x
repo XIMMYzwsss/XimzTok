@@ -85,12 +85,18 @@ static UIVisualEffect *xzTintedGlassEffect(UIColor *origColor) {
     if (glassCls && [glassCls respondsToSelector:@selector(effectWithStyle:)]) {
         UIVisualEffect *effect = ((UIVisualEffect *(*)(id, SEL, NSInteger))objc_msgSend)(glassCls, @selector(effectWithStyle:), 0);
         if (effect) {
+            if ([effect respondsToSelector:@selector(setInteractive:)]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, @selector(setInteractive:), YES);
+            }
+            // Only tint saturated colored buttons; keep neutral dark/grey/white buttons
+            // and textboxes pure, crystal-clear, see-through Liquid Glass!
             if (origColor && [effect respondsToSelector:@selector(setTintColor:)]) {
                 CGFloat h = 0, s = 0, b = 0, a = 0;
                 BOOL hasHSB = [origColor getHue:&h saturation:&s brightness:&b alpha:&a];
-                CGFloat tintAlpha = (hasHSB && s > 0.35) ? 0.55 : 0.32;
-                UIColor *tint = [origColor colorWithAlphaComponent:MIN(0.75, MAX(0.18, tintAlpha))];
-                ((void (*)(id, SEL, id))objc_msgSend)(effect, @selector(setTintColor:), tint);
+                if (hasHSB && s > 0.35 && b > 0.25) {
+                    UIColor *tint = [origColor colorWithAlphaComponent:0.50];
+                    ((void (*)(id, SEL, id))objc_msgSend)(effect, @selector(setTintColor:), tint);
+                }
             }
             return effect;
         }
@@ -235,6 +241,19 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
         }
     }
     %orig;
+}
+%end
+
+// Safe now that xzHasAncestorGlass prevents ever placing a second glass pill inside
+// a search bar, comment input bar, or DM input bar that already has liquid glass!
+%hook UITextField
+- (void)didMoveToWindow {
+    %orig;
+    xzApplyChromeGlass((UIView *)self, NO, YES);
+}
+- (void)layoutSubviews {
+    %orig;
+    xzApplyChromeGlass((UIView *)self, NO, YES);
 }
 %end
 

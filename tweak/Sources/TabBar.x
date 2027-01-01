@@ -14,8 +14,30 @@ static const void *kXZTabBarSizeKey = &kXZTabBarSizeKey;
 static const void *kXZTabBarTargetMidYKey = &kXZTabBarTargetMidYKey;
 static const void *kXZTabBarSelectedIdxKey = &kXZTabBarSelectedIdxKey;
 static const void *kXZTabBarDraggingKey = &kXZTabBarDraggingKey;
+static const void *kXZTabBarHapticKey = &kXZTabBarHapticKey;
+static const void *kXZTabBarHoverIdxKey = &kXZTabBarHoverIdxKey;
 static BOOL gLoggedRealBar;
 static BOOL gUpdatingTabBar;
+
+@interface XZTabBarPanDelegate : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIView *bar;
+@end
+
+@implementation XZTabBarPanDelegate
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    UIView *bar = self.bar;
+    if (!bar) return NO;
+    UIVisualEffectView *glass = objc_getAssociatedObject(bar, kXZTabBarGlassKey);
+    if (!glass || glass.hidden) return NO;
+    CGPoint pt = [touch locationInView:bar];
+    return CGRectContainsPoint(CGRectInset(glass.frame, -4.0, -8.0), pt);
+}
+@end
+
+static const void *kXZTabBarPanDelegateKey = &kXZTabBarPanDelegateKey;
 
 static BOOL xzIsFakeTabBar(UIView *bar) {
     if (!bar) return NO;
@@ -288,12 +310,16 @@ static void xzUpdateTabBarGlass(UIView *bar) {
         }
 
         if (!pill) {
-            pill = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
+            UIVisualEffect *pillEffect = XZGlassEffect();
+            if ([pillEffect respondsToSelector:@selector(setInteractive:)]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(pillEffect, @selector(setInteractive:), YES);
+            }
+            pill = [[UIVisualEffectView alloc] initWithEffect:pillEffect];
             pill.userInteractionEnabled = NO;
             pill.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-            pill.contentView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
-            pill.layer.borderWidth = 0.6;
-            pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+            pill.contentView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+            pill.layer.borderWidth = 0.5;
+            pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
             objc_setAssociatedObject(bar, kXZTabBarPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
@@ -338,12 +364,17 @@ static void xzUpdateTabBarGlass(UIView *bar) {
             }
         }
 
-        // Attach draggable selection-pill gesture once to the real TTKTabBar.
+        // Attach draggable selection-pill gesture with delegate so TikTok's own
+        // recognizers never steal or block horizontal pill dragging.
         if (!objc_getAssociatedObject(bar, kXZTabBarPanKey)) {
+            XZTabBarPanDelegate *del = [XZTabBarPanDelegate new];
+            del.bar = bar;
             UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:bar action:@selector(xzHandleGlassPillPan:)];
             pan.cancelsTouchesInView = NO;
             pan.maximumNumberOfTouches = 1;
+            pan.delegate = del;
             [bar addGestureRecognizer:pan];
+            objc_setAssociatedObject(bar, kXZTabBarPanDelegateKey, del, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(bar, kXZTabBarPanKey, pan, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
@@ -385,28 +416,42 @@ static void xzHandlePan(UIView *bar, UIPanGestureRecognizer *pan) {
     CGFloat maxX = CGRectGetMaxX(gf) - 4.0 - halfW;
     CGFloat clampedX = MIN(maxX, MAX(minX, loc.x));
 
+    UISelectionFeedbackGenerator *haptic = objc_getAssociatedObject(bar, kXZTabBarHapticKey);
+    if (!haptic) {
+        haptic = [UISelectionFeedbackGenerator new];
+        objc_setAssociatedObject(bar, kXZTabBarHapticKey, haptic, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    NSInteger nearestIdx = 0;
+    CGFloat bestDist = CGFLOAT_MAX;
+    for (NSUInteger i = 0; i < buttons.count; i++) {
+        CGFloat bx = CGRectGetMidX([buttons[i] convertRect:buttons[i].bounds toView:bar]);
+        CGFloat d = fabs(bx - clampedX);
+        if (d < bestDist) {
+            bestDist = d;
+            nearestIdx = (NSInteger)i;
+        }
+    }
+
     if (pan.state == UIGestureRecognizerStateBegan) {
         objc_setAssociatedObject(bar, kXZTabBarDraggingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(bar, kXZTabBarHoverIdxKey, @(nearestIdx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [haptic prepare];
         [UIView animateWithDuration:0.14 animations:^{
             pill.center = CGPointMake(clampedX, CGRectGetMidY(gf));
-            pill.transform = CGAffineTransformMakeScale(1.06, 1.06);
+            pill.transform = CGAffineTransformMakeScale(1.08, 1.08);
         }];
     } else if (pan.state == UIGestureRecognizerStateChanged) {
         pill.center = CGPointMake(clampedX, CGRectGetMidY(gf));
+        NSNumber *prevHover = objc_getAssociatedObject(bar, kXZTabBarHoverIdxKey);
+        if (!prevHover || prevHover.integerValue != nearestIdx) {
+            objc_setAssociatedObject(bar, kXZTabBarHoverIdxKey, @(nearestIdx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [haptic selectionChanged];
+        }
     } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled || pan.state == UIGestureRecognizerStateFailed) {
         objc_setAssociatedObject(bar, kXZTabBarDraggingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        NSInteger bestIdx = 0;
-        CGFloat bestDist = CGFLOAT_MAX;
-        for (NSUInteger i = 0; i < buttons.count; i++) {
-            CGFloat bx = CGRectGetMidX([buttons[i] convertRect:buttons[i].bounds toView:bar]);
-            CGFloat d = fabs(bx - clampedX);
-            if (d < bestDist) {
-                bestDist = d;
-                bestIdx = (NSInteger)i;
-            }
-        }
-        objc_setAssociatedObject(bar, kXZTabBarSelectedIdxKey, @(bestIdx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        UIView *targetBtn = buttons[bestIdx];
+        objc_setAssociatedObject(bar, kXZTabBarSelectedIdxKey, @(nearestIdx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIView *targetBtn = buttons[nearestIdx];
         xzPlacePillAtButton(bar, pill, targetBtn, YES);
         if (pan.state == UIGestureRecognizerStateEnded) {
             xzActivateTabButton(targetBtn);

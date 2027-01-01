@@ -2,9 +2,9 @@
 #import "XZPrefs.h"
 #import "XZLog.h"
 
-// Native TikTok 48.3.0 video bottom-space hooks verified in MusicallyCore:
-// Disabling reserved liquid-glass bottom space lets videos stretch down behind the tab bar.
+static BOOL gLoggedVideoMode;
 
+// Native TikTok 48.3.0 video bottom-space & scaling hooks verified in MusicallyCore.
 %group XZFeedPlayerBottom
 %hook TTKFeedInteractionPlayerContainerElement
 - (BOOL)p_shouldReserveSmallDeviceBottomSpaceForViewportSize:(CGSize)size {
@@ -15,6 +15,29 @@
 }
 - (BOOL)p_shouldHideSmallDeviceBottomSpace {
     return XZPref(XZKeyFullBleedVideo) ? YES : %orig;
+}
+- (CGRect)p_playerContainerFrameByApplyingSmallDeviceBottomSpaceToBaseFrame:(CGRect)base
+                                                                   hostView:(UIView *)host
+                                                                      style:(NSUInteger)style {
+    if (XZPref(XZKeyFullBleedVideo)) {
+        if (host && base.size.height < host.bounds.size.height - 20.0) {
+            CGRect full = base;
+            full.origin.y = 0.0;
+            full.size.height = host.bounds.size.height;
+            return full;
+        }
+        return base;
+    }
+    return %orig;
+}
+- (NSInteger)p_effectivePlayerScalingMode {
+    NSInteger orig = %orig;
+    if (!gLoggedVideoMode) {
+        gLoggedVideoMode = YES;
+        XZLog(@"video scaling orig=%ld fullBleed=%d", (long)orig, XZPref(XZKeyFullBleedVideo));
+    }
+    // Scaling mode 2 = AspectFill (fills full height behind tab bar with no black bar).
+    return XZPref(XZKeyFullBleedVideo) ? 2 : orig;
 }
 %end
 %end

@@ -5,7 +5,12 @@ UIVisualEffect *XZGlassEffect(void) {
     Class glass = NSClassFromString(@"UIGlassEffect");
     if (glass && [glass respondsToSelector:@selector(effectWithStyle:)]) {
         UIVisualEffect *effect = ((UIVisualEffect *(*)(id, SEL, NSInteger))objc_msgSend)(glass, @selector(effectWithStyle:), 0);
-        if (effect) return effect;
+        if (effect) {
+            if ([effect respondsToSelector:@selector(setInteractive:)]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, @selector(setInteractive:), YES);
+            }
+            return effect;
+        }
     }
     return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
 }
