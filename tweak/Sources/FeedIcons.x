@@ -10,13 +10,13 @@
 static BOOL gLoggedCommentRepair;
 static BOOL gLoggedShareRepair;
 
-static id xzGetIvarObj(id owner, NSString *name) {
+static id xzGetIvarObj(id owner, const char *name) {
     if (!owner || !name) return nil;
-    @try {
-        return [owner valueForKey:name];
-    } @catch (__unused NSException *ex) {
-        return nil;
-    }
+    Ivar iv = class_getInstanceVariable(object_getClass(owner), name);
+    if (!iv) return nil;
+    const char *enc = ivar_getTypeEncoding(iv);
+    if (!enc || enc[0] != '@') return nil;
+    return object_getIvar(owner, iv);
 }
 
 static BOOL xzImageHasInk(UIImage *image) {
@@ -46,15 +46,15 @@ static UIImage *xzFallbackSymbol(NSString *symbolName) {
 
 static void xzRepairFeedVideoButton(UIView *btn, NSString *fallbackSymbol, BOOL isShare) {
     if (!btn) return;
-    UIView *container = [xzGetIvarObj(btn, @"_containerView") isKindOfClass:UIView.class]
-        ? (UIView *)xzGetIvarObj(btn, @"_containerView") : nil;
+    UIView *container = [xzGetIvarObj(btn, "_containerView") isKindOfClass:UIView.class]
+        ? (UIView *)xzGetIvarObj(btn, "_containerView") : nil;
     if (container) {
         if (container.hidden) container.hidden = NO;
         if (container.alpha < 0.95) container.alpha = 1.0;
     }
 
     UIImageView *imgView = nil;
-    id ivObj = xzGetIvarObj(btn, @"_aweImageView");
+    id ivObj = xzGetIvarObj(btn, "_aweImageView");
     if ([ivObj isKindOfClass:UIImageView.class]) imgView = (UIImageView *)ivObj;
     SEL btnImgSel = NSSelectorFromString(@"buttonImageView");
     if (!imgView && [btn respondsToSelector:btnImgSel]) {
@@ -76,7 +76,7 @@ static void xzRepairFeedVideoButton(UIView *btn, NSString *fallbackSymbol, BOOL 
         }
     }
 
-    id lblObj = xzGetIvarObj(btn, @"_label");
+    id lblObj = xzGetIvarObj(btn, "_label");
     if ([lblObj isKindOfClass:UILabel.class]) {
         UILabel *lbl = (UILabel *)lblObj;
         if (lbl.text.length > 0) {
@@ -120,22 +120,22 @@ static void xzRepairFeedVideoButton(UIView *btn, NSString *fallbackSymbol, BOOL 
 %hook AWEPlayInteractionCommentElement
 - (void)componentViewDidLoad {
     %orig;
-    UIView *btn = [xzGetIvarObj(self, @"_commentButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, @"_commentButton") : nil;
+    UIView *btn = [xzGetIvarObj(self, "_commentButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, "_commentButton") : nil;
     xzRepairFeedVideoButton(btn, @"ellipsis.bubble.fill", NO);
 }
 - (void)resetCommentIcon {
     %orig;
-    UIView *btn = [xzGetIvarObj(self, @"_commentButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, @"_commentButton") : nil;
+    UIView *btn = [xzGetIvarObj(self, "_commentButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, "_commentButton") : nil;
     xzRepairFeedVideoButton(btn, @"ellipsis.bubble.fill", NO);
 }
 - (void)updateWithModel:(id)model {
     %orig;
-    UIView *btn = [xzGetIvarObj(self, @"_commentButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, @"_commentButton") : nil;
+    UIView *btn = [xzGetIvarObj(self, "_commentButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, "_commentButton") : nil;
     xzRepairFeedVideoButton(btn, @"ellipsis.bubble.fill", NO);
 }
 - (void)containerWillDisplay {
     %orig;
-    UIView *btn = [xzGetIvarObj(self, @"_commentButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, @"_commentButton") : nil;
+    UIView *btn = [xzGetIvarObj(self, "_commentButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, "_commentButton") : nil;
     xzRepairFeedVideoButton(btn, @"ellipsis.bubble.fill", NO);
 }
 %end
@@ -145,22 +145,22 @@ static void xzRepairFeedVideoButton(UIView *btn, NSString *fallbackSymbol, BOOL 
 %hook AWEPlayInteractionShareElement
 - (void)componentViewDidLoad {
     %orig;
-    UIView *btn = [xzGetIvarObj(self, @"_shareButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, @"_shareButton") : nil;
+    UIView *btn = [xzGetIvarObj(self, "_shareButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, "_shareButton") : nil;
     xzRepairFeedVideoButton(btn, @"arrowshape.turn.up.right.fill", YES);
 }
 - (void)updateShareButton {
     %orig;
-    UIView *btn = [xzGetIvarObj(self, @"_shareButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, @"_shareButton") : nil;
+    UIView *btn = [xzGetIvarObj(self, "_shareButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, "_shareButton") : nil;
     xzRepairFeedVideoButton(btn, @"arrowshape.turn.up.right.fill", YES);
 }
 - (void)updateWithModel:(id)model {
     %orig;
-    UIView *btn = [xzGetIvarObj(self, @"_shareButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, @"_shareButton") : nil;
+    UIView *btn = [xzGetIvarObj(self, "_shareButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, "_shareButton") : nil;
     xzRepairFeedVideoButton(btn, @"arrowshape.turn.up.right.fill", YES);
 }
 - (void)containerWillDisplay {
     %orig;
-    UIView *btn = [xzGetIvarObj(self, @"_shareButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, @"_shareButton") : nil;
+    UIView *btn = [xzGetIvarObj(self, "_shareButton") isKindOfClass:UIView.class] ? xzGetIvarObj(self, "_shareButton") : nil;
     xzRepairFeedVideoButton(btn, @"arrowshape.turn.up.right.fill", YES);
 }
 %end

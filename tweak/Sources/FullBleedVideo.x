@@ -26,24 +26,25 @@ static BOOL gExpandingVideo;
 static BOOL gLoggedVideoExpand;
 static BOOL gLoggedPhotoExpand;
 
+static id xzFastIvar(id obj, const char *name) {
+    if (!obj || !name) return nil;
+    Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
+    if (!iv) return nil;
+    const char *enc = ivar_getTypeEncoding(iv);
+    if (!enc || enc[0] != '@') return nil;
+    return object_getIvar(obj, iv);
+}
+
 static UIView *xzIvarView(id obj, NSString *name) {
     if (!obj || !name) return nil;
-    @try {
-        id v = [obj valueForKey:name];
-        if ([v isKindOfClass:UIView.class]) return (UIView *)v;
-    } @catch (__unused NSException *ex) {
-    }
-    return nil;
+    id v = xzFastIvar(obj, name.UTF8String);
+    return [v isKindOfClass:UIView.class] ? (UIView *)v : nil;
 }
 
 static CALayer *xzIvarLayer(id obj, NSString *name) {
     if (!obj || !name) return nil;
-    @try {
-        id v = [obj valueForKey:name];
-        if ([v isKindOfClass:CALayer.class]) return (CALayer *)v;
-    } @catch (__unused NSException *ex) {
-    }
-    return nil;
+    id v = xzFastIvar(obj, name.UTF8String);
+    return [v isKindOfClass:CALayer.class] ? (CALayer *)v : nil;
 }
 
 static CGSize xzReadTTPlayerVideoSize(UIView *ttPlayerView) {
@@ -681,7 +682,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 
 %group XZFeedMainViewGradient
 %hook TTKFeedInteractionMainView
-- (void)layoutSubviews {
+- (void)didMoveToWindow {
     %orig;
     if (XZPref(XZKeyFullBleedVideo)) {
         UIView *v = (UIView *)self;
@@ -815,10 +816,6 @@ static void xzRefreshTTPlayerViewIfFeed(UIView *v) {
 
 %group XZTTPlayerView
 %hook TTPlayerView
-- (void)layoutSubviews {
-    %orig;
-    xzRefreshTTPlayerViewIfFeed((UIView *)self);
-}
 - (void)updateVideoFrame {
     %orig;
     xzRefreshTTPlayerViewIfFeed((UIView *)self);

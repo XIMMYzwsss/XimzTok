@@ -10,6 +10,7 @@
 static const void *kXZChromeGlassKey = &kXZChromeGlassKey;
 static const void *kXZChromeFrameKey = &kXZChromeFrameKey;
 static const void *kXZChromeTintColorKey = &kXZChromeTintColorKey;
+static const void *kXZChromeSkipSigKey = &kXZChromeSkipSigKey;
 static NSMutableSet<NSString *> *gLoggedClasses;
 
 static BOOL xzInsideExcludedArea(UIView *view) {
@@ -349,19 +350,7 @@ static void xzForceIconGlassPod(UIView *view);
 static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (!view || view.hidden || view.alpha < 0.05) return;
     UIVisualEffectView *glass = objc_getAssociatedObject(view, kXZChromeGlassKey);
-    if (xzInsideExcludedArea(view)) {
-        if (glass && !glass.hidden) glass.hidden = YES;
-        return;
-    }
-
     if (!XZPref(XZKeyGlass)) {
-        if (glass && !glass.hidden) glass.hidden = YES;
-        return;
-    }
-
-    // Never double-stack glass if TikTok added its own TUXLiquidGlassView (fixes My Profile double glass!)
-    // or if an ancestor already has Liquid Glass!
-    if (xzAlreadyNativeGlass(view, glass) || xzHasAncestorGlass(view)) {
         if (glass && !glass.hidden) glass.hidden = YES;
         return;
     }
@@ -374,6 +363,34 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
         if (size.height > 68 || size.width > 420) return;
     }
 
+    // Fast path: if this view was already skipped/processed at the exact same bounds with
+    // no visible background change, avoid walking superview/NSStringFromClass on every tick!
+    if (glass) {
+        NSValue *prevFrame = objc_getAssociatedObject(view, kXZChromeFrameKey);
+        if (!glass.hidden && prevFrame && CGRectEqualToRect(prevFrame.CGRectValue, view.bounds)) {
+            return;
+        }
+    } else {
+        NSValue *skipSize = objc_getAssociatedObject(view, kXZChromeSkipSigKey);
+        if (skipSize && CGSizeEqualToSize(skipSize.CGSizeValue, size) && !xzIsVisibleColor(view.backgroundColor)) {
+            return;
+        }
+    }
+
+    if (xzInsideExcludedArea(view)) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        objc_setAssociatedObject(view, kXZChromeSkipSigKey, [NSValue valueWithCGSize:size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
+    // Never double-stack glass if TikTok added its own TUXLiquidGlassView (fixes My Profile double glass!)
+    // or if an ancestor already has Liquid Glass!
+    if (xzAlreadyNativeGlass(view, glass) || xzHasAncestorGlass(view)) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        objc_setAssociatedObject(view, kXZChromeSkipSigKey, [NSValue valueWithCGSize:size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
     UIColor *origColor = xzCaptureOriginalColor(view, glass);
     if (!xzIsVisibleColor(origColor)) {
         if (!search && xzIsStandaloneIconButtonCandidate(view)) {
@@ -381,8 +398,10 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
             return;
         }
         if (glass && !glass.hidden) glass.hidden = YES;
+        objc_setAssociatedObject(view, kXZChromeSkipSigKey, [NSValue valueWithCGSize:size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
+    objc_setAssociatedObject(view, kXZChromeSkipSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     UIColor *prevColor = objc_getAssociatedObject(view, kXZChromeTintColorKey);
     BOOL colorChanged = !prevColor || ![prevColor isEqual:origColor];
@@ -535,16 +554,27 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
 static void xzForceIconGlassPod(UIView *view) {
     if (!view || view.hidden || view.alpha < 0.05) return;
     UIVisualEffectView *glass = objc_getAssociatedObject(view, kXZChromeGlassKey);
-    if (xzInsideExcludedArea(view) || xzHasAncestorGlass(view) || xzAlreadyNativeGlass(view, glass)) {
-        if (glass && !glass.hidden) glass.hidden = YES;
-        return;
-    }
     if (!XZPref(XZKeyGlass)) {
         if (glass && !glass.hidden) glass.hidden = YES;
         return;
     }
     CGSize s = view.bounds.size;
     if (s.width < 20.0 || s.height < 20.0 || s.width > 120.0 || s.height > 64.0) return;
+
+    CGFloat podH = MIN(s.height, 40.0);
+    CGFloat podW = (fabs(s.width - s.height) <= 10.0) ? podH : MIN(s.width, s.width - 2.0);
+    CGRect podRect = CGRectMake((s.width - podW) * 0.5, (s.height - podH) * 0.5, podW, podH);
+    if (glass && !glass.hidden && glass.superview == view) {
+        NSValue *prev = objc_getAssociatedObject(view, kXZChromeFrameKey);
+        if (prev && CGRectEqualToRect(prev.CGRectValue, podRect)) {
+            return;
+        }
+    }
+
+    if (xzInsideExcludedArea(view) || xzHasAncestorGlass(view) || xzAlreadyNativeGlass(view, glass)) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        return;
+    }
 
     if (!glass) {
         glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
@@ -559,9 +589,6 @@ static void xzForceIconGlassPod(UIView *view) {
     if (glass.superview != view) [view insertSubview:glass atIndex:0];
     else if (view.subviews.firstObject != glass) [view sendSubviewToBack:glass];
 
-    CGFloat podH = MIN(s.height, 40.0);
-    CGFloat podW = (fabs(s.width - s.height) <= 10.0) ? podH : MIN(s.width, s.width - 2.0);
-    CGRect podRect = CGRectMake((s.width - podW) * 0.5, (s.height - podH) * 0.5, podW, podH);
     NSValue *prev = objc_getAssociatedObject(view, kXZChromeFrameKey);
     if (!prev || !CGRectEqualToRect(prev.CGRectValue, podRect)) {
         glass.frame = podRect;
@@ -641,12 +668,21 @@ static void xzForceIconGlassPod(UIView *view) {
 
 static UIView *xzSafeIvarView(id owner, NSString *key) {
     if (!owner || !key) return nil;
-    @try {
-        id val = [owner valueForKey:key];
-        if ([val isKindOfClass:UIView.class]) return (UIView *)val;
-    } @catch (__unused NSException *ex) {
-    }
-    return nil;
+    Ivar iv = class_getInstanceVariable(object_getClass(owner), key.UTF8String);
+    if (!iv) return nil;
+    const char *enc = ivar_getTypeEncoding(iv);
+    if (!enc || enc[0] != '@') return nil;
+    id val = object_getIvar(owner, iv);
+    return [val isKindOfClass:UIView.class] ? (UIView *)val : nil;
+}
+
+static id xzSafeIvarObject(id owner, const char *key) {
+    if (!owner || !key) return nil;
+    Ivar iv = class_getInstanceVariable(object_getClass(owner), key);
+    if (!iv) return nil;
+    const char *enc = ivar_getTypeEncoding(iv);
+    if (!enc || enc[0] != '@') return nil;
+    return object_getIvar(owner, iv);
 }
 
 // Find the actual rounded input pill INSIDE an input bar (never the outer full-width row!).
@@ -1035,14 +1071,11 @@ static void xzGlassFakeCommentBar(id fakeBarObj) {
 // UCI Shows bar, Drama/Series bar) AND quick Playlist popup cards — hiding _backgroundGradientLayer!
 static void xzHideBarGradientLayers(id barObj, UIView *view, UIView *glass) {
     if (barObj) {
-        @try {
-            id gl = [barObj valueForKey:@"_backgroundGradientLayer"];
-            if ([gl isKindOfClass:CALayer.class]) {
-                CALayer *ly = (CALayer *)gl;
-                if (!ly.hidden) ly.hidden = YES;
-                if (ly.opacity > 0.001f) ly.opacity = 0.0f;
-            }
-        } @catch (__unused NSException *ex) {
+        id gl = xzSafeIvarObject(barObj, "_backgroundGradientLayer");
+        if ([gl isKindOfClass:CALayer.class]) {
+            CALayer *ly = (CALayer *)gl;
+            if (!ly.hidden) ly.hidden = YES;
+            if (ly.opacity > 0.001f) ly.opacity = 0.0f;
         }
     }
     if (view) {
@@ -1127,6 +1160,12 @@ static void xzForceBarOrCardGlass(UIView *view) {
 
     BOOL edgeToEdge = (view.window && s.width >= view.window.bounds.size.width - 4.0 && view.layer.cornerRadius < 4.0);
     CGRect glassRect = edgeToEdge ? CGRectInset(view.bounds, 6.0, 2.0) : view.bounds;
+    if (glass && !glass.hidden && glass.superview == view) {
+        NSValue *prevCheck = objc_getAssociatedObject(view, kXZChromeFrameKey);
+        if (prevCheck && CGRectEqualToRect(prevCheck.CGRectValue, glassRect)) {
+            return;
+        }
+    }
     CGFloat radius = (view.layer.cornerRadius >= 6.0) ? view.layer.cornerRadius : MIN(16.0, glassRect.size.height * 0.5);
     NSValue *prev = objc_getAssociatedObject(view, kXZChromeFrameKey);
     if (!prev || !CGRectEqualToRect(prev.CGRectValue, glassRect)) {
@@ -1252,20 +1291,17 @@ static void xzForceBarOrCardGlass(UIView *view) {
 - (void)layoutSubviews {
     %orig;
     if (!XZPref(XZKeyGlass)) return;
-    @try {
-        id starts = [(id)self valueForKey:@"_startPositionViews"];
-        if ([starts isKindOfClass:NSArray.class]) {
-            for (id item in (NSArray *)starts) {
-                if ([item isKindOfClass:UIView.class]) xzForceIconGlassPod((UIView *)item);
-            }
+    id starts = xzSafeIvarObject(self, "_startPositionViews");
+    if ([starts isKindOfClass:NSArray.class]) {
+        for (id item in (NSArray *)starts) {
+            if ([item isKindOfClass:UIView.class]) xzForceIconGlassPod((UIView *)item);
         }
-        id ends = [(id)self valueForKey:@"_endPositionViews"];
-        if ([ends isKindOfClass:NSArray.class]) {
-            for (id item in (NSArray *)ends) {
-                if ([item isKindOfClass:UIView.class]) xzForceIconGlassPod((UIView *)item);
-            }
+    }
+    id ends = xzSafeIvarObject(self, "_endPositionViews");
+    if ([ends isKindOfClass:NSArray.class]) {
+        for (id item in (NSArray *)ends) {
+            if ([item isKindOfClass:UIView.class]) xzForceIconGlassPod((UIView *)item);
         }
-    } @catch (__unused NSException *ex) {
     }
 }
 %end
@@ -1687,10 +1723,11 @@ static void xzGlassLiveHUDSubtree(UIView *node, NSInteger depth) {
 - (void)layoutSubviews {
     %orig;
     if (XZPref(XZKeyGlass)) {
-        @try {
-            id gl = [(id)self valueForKey:@"_gradientLayer"];
-            if ([gl isKindOfClass:CALayer.class]) ((CALayer *)gl).hidden = YES;
-        } @catch (__unused NSException *ex) {}
+        id gl = xzSafeIvarObject(self, "_gradientLayer");
+        if ([gl isKindOfClass:CALayer.class]) {
+            CALayer *ly = (CALayer *)gl;
+            if (!ly.hidden) ly.hidden = YES;
+        }
         UIView *boostGrad = xzSafeIvarView(self, @"_boostBgGradientView");
         if (boostGrad && !boostGrad.hidden) boostGrad.hidden = YES;
     }
@@ -1820,10 +1857,8 @@ static void xzGlassLiveToolbarCell(UIView *cell) {
 static void xzTryGlassLiveContainerAddition(id containerObj, UIView *addedView, NSString *viewType) {
     if (!addedView || !XZPref(XZKeyGlass)) return;
     NSString *cType = nil;
-    @try {
-        id vt = [containerObj valueForKey:@"_viewType"];
-        if ([vt isKindOfClass:NSString.class]) cType = (NSString *)vt;
-    } @catch (__unused NSException *ex) {}
+    id vt = xzSafeIvarObject(containerObj, "_viewType");
+    if ([vt isKindOfClass:NSString.class]) cType = (NSString *)vt;
     if ((cType && [cType localizedCaseInsensitiveContainsString:@"publicscreen"])
         || (viewType && [viewType localizedCaseInsensitiveContainsString:@"publicscreen"])) {
         return;
