@@ -263,7 +263,7 @@ static UIView *xzFindFeedCellRootOnMain(UIView *view, CGSize *outScreenSize) {
     for (UIView *w = view.superview; w && w != win; w = w.superview) {
         if ([w isKindOfClass:UITableViewCell.class]) {
             CGSize ts = w.bounds.size;
-            if (ts.width >= ws.width * 0.90 && ts.height >= ws.height - 150.0 && ts.height <= ws.height + 2.0) {
+            if (ts.width >= ws.width * 0.90 && ts.height >= ws.height - 195.0 && ts.height <= ws.height + 2.0) {
                 feedTableCell = w;
                 if (ts.height < ws.height - 20.0) {
                     gNormalFeedH = ts.height;
@@ -273,7 +273,7 @@ static UIView *xzFindFeedCellRootOnMain(UIView *view, CGSize *outScreenSize) {
             return nil;
         }
         CGSize bs = w.bounds.size;
-        if (!cellHeightHost && bs.width >= ws.width * 0.90 && bs.height >= ws.height - 150.0 && bs.height < ws.height - 10.0) {
+        if (!cellHeightHost && bs.width >= ws.width * 0.90 && bs.height >= ws.height - 195.0 && bs.height < ws.height - 10.0) {
             cellHeightHost = w;
             gNormalFeedH = bs.height;
         }
@@ -288,8 +288,8 @@ static int xzUnclipAncestorsOnceOnMain(UIView *startView, UIWindow *win) {
     int unclipped = 0;
     for (UIView *w = startView; w && w != win; w = w.superview) {
         if ([w isKindOfClass:UITabBar.class]) continue;
-        NSString *wn = NSStringFromClass(w.class);
-        if ([wn containsString:@"TabBar"]) continue;
+        const char *wn = class_getName(object_getClass(w));
+        if (wn && strstr(wn, "TabBar") != NULL) continue;
         if ([w isKindOfClass:UITableViewCell.class]) {
             if (w.clipsToBounds) { w.clipsToBounds = NO; w.layer.masksToBounds = NO; unclipped++; }
             UIView *cv = ((UITableViewCell *)w).contentView;
@@ -458,7 +458,7 @@ static CGRect xzRewriteChildPlayerFrameIfFullBleed(UIView *v, CGRect frame) {
     if (fabs(ss.width - gMainWinW) < 4.0
         && fabs(ss.height - gMainWinH) < 4.0
         && fabs(frame.size.width - gMainWinW) < 4.0
-        && frame.size.height >= gMainWinH - 150.0
+        && frame.size.height >= gMainWinH - 195.0
         && frame.size.height < gMainWinH - 4.0) {
         if (gNormalFeedH < 400.0) gNormalFeedH = frame.size.height;
         frame.origin.x = 0.0;
@@ -623,7 +623,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
         CGSize screenSize = CGSizeZero;
         UIView *cellRoot = xzFindFeedCellRootOnMain(v, &screenSize);
         if (cellRoot && fabs(frame.size.width - screenSize.width) < 4.0
-            && frame.size.height >= screenSize.height - 150.0
+            && frame.size.height >= screenSize.height - 195.0
             && frame.size.height < screenSize.height - 4.0) {
             gNormalFeedH = frame.size.height;
             frame.origin.x = 0.0;
@@ -648,7 +648,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
         CGSize screenSize = CGSizeZero;
         UIView *cellRoot = xzFindFeedCellRootOnMain(v, &screenSize);
         if (cellRoot && fabs(frame.size.width - screenSize.width) < 4.0
-            && frame.size.height >= screenSize.height - 150.0
+            && frame.size.height >= screenSize.height - 195.0
             && frame.size.height < screenSize.height - 4.0) {
             gNormalFeedH = frame.size.height;
             frame.origin.x = 0.0;
@@ -855,7 +855,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
     if ([NSThread isMainThread] && gCachedFullBleedOn
         && gMainWinW >= 250.0 && gMainWinH >= 500.0
         && fabs(superFrame.size.width - gMainWinW) < 4.0
-        && superFrame.size.height >= gMainWinH - 150.0
+        && superFrame.size.height >= gMainWinH - 195.0
         && superFrame.size.height <= gMainWinH + 2.0) {
 
         if (superFrame.size.height < gMainWinH - 20.0) {
@@ -1085,12 +1085,130 @@ static void xzPreparePhotoCellOnce(UIView *cell) {
 %end
 %end
 
+// ============================================================================
+// 5. Profile / Favorites / Reposts Detail Video Feed ("Add comment..." Bottom Bar)
+//    Unclips AWENewAwemeDetailTableView & TTKNewAwemeDetailTableWrapperView and clears
+//    the opaque backdrop around the detail bottom "Add comment..." bar so vertical videos
+//    and photos stretch all the way to the bottom behind the floating comment input pill!
+// ============================================================================
+static void xzMakeDetailBottomBarTransparent(id svc) {
+    if (![NSThread isMainThread] || !svc || !XZPref(XZKeyFullBleedVideo)) return;
+    UIView *bc = xzIvarView(svc, "_bottomContainerView");
+    if (!bc) return;
+    if (bc.backgroundColor && CGColorGetAlpha(bc.backgroundColor.CGColor) > 0.01) {
+        bc.backgroundColor = UIColor.clearColor;
+    }
+    bc.opaque = NO;
+    xzHideViewIfNeeded(xzIvarView(bc, "_coloredBackgroundView"));
+    xzHideViewIfNeeded(xzIvarView(bc, "_separationView"));
+    if (bc.superview && bc.superview.bounds.size.height <= 130.0) {
+        if (bc.superview.backgroundColor && CGColorGetAlpha(bc.superview.backgroundColor.CGColor) > 0.01) {
+            bc.superview.backgroundColor = UIColor.clearColor;
+        }
+    }
+    for (UIView *sub in bc.subviews) {
+        if (sub.hidden) continue;
+        // Clear full-width outer comment bar frame while preserving the inner rounded Liquid Glass pill
+        if (sub.bounds.size.width >= bc.bounds.size.width * 0.94 && sub.layer.cornerRadius < 6.0) {
+            if (sub.backgroundColor && CGColorGetAlpha(sub.backgroundColor.CGColor) > 0.01) {
+                sub.backgroundColor = UIColor.clearColor;
+            }
+            sub.opaque = NO;
+            for (UIView *gsub in sub.subviews) {
+                if (gsub.bounds.size.width >= sub.bounds.size.width * 0.94 && gsub.layer.cornerRadius < 6.0
+                    && ![gsub isKindOfClass:UIVisualEffectView.class]) {
+                    if (gsub.backgroundColor && CGColorGetAlpha(gsub.backgroundColor.CGColor) > 0.01) {
+                        gsub.backgroundColor = UIColor.clearColor;
+                    }
+                    gsub.opaque = NO;
+                }
+            }
+        }
+    }
+}
+
+%group XZDetailTableUnclip
+%hook AWENewAwemeDetailTableView
+- (void)didMoveToWindow {
+    %orig;
+    UITableView *tv = (UITableView *)self;
+    if (tv.window) {
+        xzRefreshCachedPrefsOnMain(tv.window);
+        if (gCachedFullBleedOn && tv.clipsToBounds) {
+            tv.clipsToBounds = NO;
+            tv.layer.masksToBounds = NO;
+        }
+    }
+}
+- (void)setClipsToBounds:(BOOL)clips {
+    if ([NSThread isMainThread] && XZPref(XZKeyFullBleedVideo)) {
+        %orig(NO);
+        ((UIView *)self).layer.masksToBounds = NO;
+        return;
+    }
+    %orig(clips);
+}
+%end
+%end
+
+%group XZDetailWrapperUnclip
+%hook TTKNewAwemeDetailTableWrapperView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (v.window) {
+        xzRefreshCachedPrefsOnMain(v.window);
+        if (gCachedFullBleedOn && v.clipsToBounds) {
+            v.clipsToBounds = NO;
+            v.layer.masksToBounds = NO;
+        }
+    }
+}
+- (void)setClipsToBounds:(BOOL)clips {
+    if ([NSThread isMainThread] && XZPref(XZKeyFullBleedVideo)) {
+        %orig(NO);
+        ((UIView *)self).layer.masksToBounds = NO;
+        return;
+    }
+    %orig(clips);
+}
+%end
+%end
+
+%group XZDetailBottomBarService
+%hook TTKFeedDetailBottomBarViewService
+- (void)setupBottomViewIfNeed {
+    %orig;
+    xzMakeDetailBottomBarTransparent(self);
+}
+- (void)updateBottomLayout {
+    %orig;
+    xzMakeDetailBottomBarTransparent(self);
+}
+- (void)updateBottomLayoutWithSize:(CGSize)sz {
+    %orig(sz);
+    xzMakeDetailBottomBarTransparent(self);
+}
+- (void)containerDidLayoutSubviews:(id)arg {
+    %orig(arg);
+    xzMakeDetailBottomBarTransparent(self);
+}
+- (void)updateContainerViewWithData:(id)data {
+    %orig(data);
+    xzMakeDetailBottomBarTransparent(self);
+}
+%end
+%end
+
 %ctor {
     gCachedFullBleedOn = XZPref(XZKeyFullBleedVideo);
     int count = 0;
     if (NSClassFromString(@"TTKPlayInteractionBackgroundView")) { %init(XZPlayInteractionBg); count++; }
     if (objc_getClass("_TtC19TikTokPhotoModeImpl35PhotoModeFoldVerticalBottomBlurView")) { %init(XZPhotoFoldBottomBlur); count++; }
     if (NSClassFromString(@"AWENewFeedTableView")) { %init(XZFeedTableUnclip); count++; }
+    if (NSClassFromString(@"AWENewAwemeDetailTableView")) { %init(XZDetailTableUnclip); count++; }
+    if (NSClassFromString(@"TTKNewAwemeDetailTableWrapperView")) { %init(XZDetailWrapperUnclip); count++; }
+    if (NSClassFromString(@"TTKFeedDetailBottomBarViewService")) { %init(XZDetailBottomBarService); count++; }
     if (NSClassFromString(@"TTKFeedInteractionPlayerContainerElement")) { %init(XZFeedPlayerBottom); count++; }
     if (NSClassFromString(@"AWEPlayVideoPlayerControllerBackgroundView")) { %init(XZPlayerBgView); count++; }
     if (NSClassFromString(@"TTKFeedPlayerContainerView")) { %init(XZFeedPlayerContainer); count++; }

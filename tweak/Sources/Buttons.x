@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <math.h>
+#import <string.h>
 #import "XZGlass.h"
 #import "XZPrefs.h"
 #import "XZLog.h"
@@ -13,52 +14,57 @@ static const void *kXZChromeTintColorKey = &kXZChromeTintColorKey;
 static const void *kXZChromeSkipSigKey = &kXZChromeSkipSigKey;
 static NSMutableSet<NSString *> *gLoggedClasses;
 
+// Zero-allocation C class_getName check (eliminates NSStringFromClass heap churn in 000511.ips
+// and preserves native iOS 26 circular Done checkmark glass inside XZSettingsNavigationController!).
 static BOOL xzInsideExcludedArea(UIView *view) {
+    if (XZIsOwnView(view)) return YES;
     BOOL insideFeedMain = NO;
     for (UIView *walk = view; walk; walk = walk.superview) {
         if ([walk isKindOfClass:UITabBar.class]) return YES;
-        NSString *name = NSStringFromClass(walk.class);
-        if ([name hasPrefix:@"XZ"]) return YES;
-        if ([name isEqualToString:@"TTKTabBar"]
-            || [name isEqualToString:@"TTKFakeTabBar"]
-            || [name hasSuffix:@".TTKTabBar"]
-            || [name localizedCaseInsensitiveContainsString:@"tabbarbutton"]
-            || [name localizedCaseInsensitiveContainsString:@"tabbarplus"]) {
+        const char *cn = class_getName(object_getClass(walk));
+        if (!cn) continue;
+        if (cn[0] == 'X' && cn[1] == 'Z') return YES;
+        if (strcmp(cn, "TTKTabBar") == 0
+            || strcmp(cn, "TTKFakeTabBar") == 0
+            || strstr(cn, ".TTKTabBar") != NULL
+            || strstr(cn, "TabBarButton") != NULL
+            || strstr(cn, "tabBarButton") != NULL
+            || strstr(cn, "TabBarPlus") != NULL) {
             return YES;
         }
         // Exclude Home page top-left LIVE button & Home page top-right SEARCH button completely!
-        if ([name isEqualToString:@"TTKFeedTabCornerItemView"]
-            || [name isEqualToString:@"TTKSearchEntranceButton"]
-            || [name isEqualToString:@"TTKSearchEntranceBar"]
-            || [name isEqualToString:@"TTKTemplateSearchEntranceView"]
-            || [name isEqualToString:@"AWELiveFeedEntranceView"]
-            || [name isEqualToString:@"AWEFeedEntranceView"]
-            || [name isEqualToString:@"AWELiveFeedEntranceBubbleView"]
-            || [name isEqualToString:@"TTKStudioFeedEntranceView"]) {
+        if (strcmp(cn, "TTKFeedTabCornerItemView") == 0
+            || strcmp(cn, "TTKSearchEntranceButton") == 0
+            || strcmp(cn, "TTKSearchEntranceBar") == 0
+            || strcmp(cn, "TTKTemplateSearchEntranceView") == 0
+            || strcmp(cn, "AWELiveFeedEntranceView") == 0
+            || strcmp(cn, "AWEFeedEntranceView") == 0
+            || strcmp(cn, "AWELiveFeedEntranceBubbleView") == 0
+            || strcmp(cn, "TTKStudioFeedEntranceView") == 0) {
             return YES;
         }
         // Surgically exclude ONLY the feed right-rail buttons (Like, Comment, Favorite/Bookmark,
         // Share, Avatar, Music disc) — WITHOUT blocking translucent pills/tags/anchors on the feed!
-        if ([name containsString:@"PlayInteractionRight"]
-            || [name containsString:@"PlayInteractionUniteRight"]
-            || [name containsString:@"PlayInteractionUserAvatar"]
-            || [name containsString:@"PlayInteractionMusic"]
-            || [name containsString:@"AuthorUserNameButton"]
-            || [name containsString:@"BottomActionLike"]
-            || [name containsString:@"BottomActionComment"]
-            || [name containsString:@"BottomActionFavorite"]
-            || [name containsString:@"BottomActionShare"]
-            || [name containsString:@"DiggButton"]
-            || [name containsString:@"LikeButton"]
-            || [name containsString:@"CommentButton"]
-            || [name containsString:@"FavoriteButton"]
-            || [name containsString:@"FavouriteButton"]
-            || [name containsString:@"BookmarkButton"]
-            || [name containsString:@"CollectionButton"]
-            || [name containsString:@"ShareButton"]) {
+        if (strstr(cn, "PlayInteractionRight") != NULL
+            || strstr(cn, "PlayInteractionUniteRight") != NULL
+            || strstr(cn, "PlayInteractionUserAvatar") != NULL
+            || strstr(cn, "PlayInteractionMusic") != NULL
+            || strstr(cn, "AuthorUserNameButton") != NULL
+            || strstr(cn, "BottomActionLike") != NULL
+            || strstr(cn, "BottomActionComment") != NULL
+            || strstr(cn, "BottomActionFavorite") != NULL
+            || strstr(cn, "BottomActionShare") != NULL
+            || strstr(cn, "DiggButton") != NULL
+            || strstr(cn, "LikeButton") != NULL
+            || strstr(cn, "CommentButton") != NULL
+            || strstr(cn, "FavoriteButton") != NULL
+            || strstr(cn, "FavouriteButton") != NULL
+            || strstr(cn, "BookmarkButton") != NULL
+            || strstr(cn, "CollectionButton") != NULL
+            || strstr(cn, "ShareButton") != NULL) {
             return YES;
         }
-        if ([name containsString:@"FeedInteractionMainView"] || [name containsString:@"PlayInteractionView"]) {
+        if (strstr(cn, "FeedInteractionMainView") != NULL || strstr(cn, "PlayInteractionView") != NULL) {
             insideFeedMain = YES;
         }
     }
@@ -239,7 +245,16 @@ static UIColor *xzCaptureOriginalColor(UIView *view, UIView *glass) {
     return objc_getAssociatedObject(view, kXZChromeTintColorKey);
 }
 
+static UIColor *xzResolveEffectiveTintColor(UIColor *origColor) {
+    if (!origColor) return nil;
+    if (XZIsTikTokBrandRed(origColor, NULL)) {
+        return XZAccentColor();
+    }
+    return origColor;
+}
+
 static UIVisualEffect *xzTintedGlassEffect(UIColor *origColor) {
+    UIColor *effectiveColor = xzResolveEffectiveTintColor(origColor);
     Class glassCls = NSClassFromString(@"UIGlassEffect");
     if (glassCls && [glassCls respondsToSelector:@selector(effectWithStyle:)]) {
         UIVisualEffect *effect = ((UIVisualEffect *(*)(id, SEL, NSInteger))objc_msgSend)(glassCls, @selector(effectWithStyle:), 0);
@@ -249,11 +264,11 @@ static UIVisualEffect *xzTintedGlassEffect(UIColor *origColor) {
             }
             // Only tint saturated colored buttons; keep neutral dark/grey/white buttons
             // and textboxes pure, crystal-clear, see-through Liquid Glass!
-            if (origColor && [effect respondsToSelector:@selector(setTintColor:)]) {
+            if (effectiveColor && [effect respondsToSelector:@selector(setTintColor:)]) {
                 CGFloat h = 0, s = 0, b = 0, a = 0;
-                BOOL hasHSB = [origColor getHue:&h saturation:&s brightness:&b alpha:&a];
+                BOOL hasHSB = [effectiveColor getHue:&h saturation:&s brightness:&b alpha:&a];
                 if (hasHSB && s > 0.35 && b > 0.25) {
-                    UIColor *tint = [origColor colorWithAlphaComponent:0.50];
+                    UIColor *tint = [effectiveColor colorWithAlphaComponent:0.50];
                     ((void (*)(id, SEL, id))objc_msgSend)(effect, @selector(setTintColor:), tint);
                 }
             }
@@ -265,17 +280,18 @@ static UIVisualEffect *xzTintedGlassEffect(UIColor *origColor) {
 
 static void xzUpdateGlassTint(UIVisualEffectView *glass, UIColor *origColor) {
     if (!glass || !origColor) return;
-    glass.effect = xzTintedGlassEffect(origColor);
+    UIColor *effectiveColor = xzResolveEffectiveTintColor(origColor);
+    glass.effect = xzTintedGlassEffect(effectiveColor);
 
     CGFloat h = 0, s = 0, b = 0, a = 0;
-    BOOL hasHSB = [origColor getHue:&h saturation:&s brightness:&b alpha:&a];
+    BOOL hasHSB = [effectiveColor getHue:&h saturation:&s brightness:&b alpha:&a];
     // Keep contentView strictly clear so no muddy copy of the old background sits behind the glass.
     glass.contentView.backgroundColor = UIColor.clearColor;
     glass.backgroundColor = UIColor.clearColor;
     glass.opaque = NO;
     glass.layer.borderWidth = 0.5;
     glass.layer.borderColor = (hasHSB && s > 0.35)
-        ? [origColor colorWithAlphaComponent:0.55].CGColor
+        ? [effectiveColor colorWithAlphaComponent:0.55].CGColor
         : [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
 }
 
@@ -1055,8 +1071,22 @@ static BOOL gLoggedCommentBg;
 static BOOL gLoggedFakeCommentBg;
 
 static void xzGlassFakeCommentBar(id fakeBarObj) {
-    if (!fakeBarObj || !XZPref(XZKeyGlass)) return;
+    if (!fakeBarObj) return;
     UIView *fakeBar = [fakeBarObj isKindOfClass:UIView.class] ? (UIView *)fakeBarObj : nil;
+    // When full-screen video is active inside Profile / Favorites / Reposts detail feed,
+    // clear the outer full-width FakeInputBar row backdrop so the expanded video shines behind the pill!
+    if (fakeBar && XZPref(XZKeyFullBleedVideo)) {
+        for (UIView *w = fakeBar.superview; w; w = w.superview) {
+            const char *cn = class_getName(object_getClass(w));
+            if (cn && strcmp(cn, "TTKFeedBottomBarContainerView") == 0) {
+                xzClearViewBgIfNeeded(fakeBar, NO);
+                xzClearViewBgIfNeeded(w, NO);
+                break;
+            }
+            if ([w isKindOfClass:UIWindow.class]) break;
+        }
+    }
+    if (!XZPref(XZKeyGlass)) return;
     UIView *textBg = xzSafeIvarView(fakeBarObj, @"_textBgView");
     SEL textBgSel = NSSelectorFromString(@"textBgView");
     if (!textBg && textBgSel && [fakeBarObj respondsToSelector:textBgSel]) {

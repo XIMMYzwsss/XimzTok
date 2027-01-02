@@ -1,5 +1,7 @@
 #import "XZGlass.h"
+#import <objc/runtime.h>
 #import <objc/message.h>
+#import <string.h>
 
 UIVisualEffect *XZGlassEffect(void) {
     Class glass = NSClassFromString(@"UIGlassEffect");
@@ -41,10 +43,18 @@ void XZShapeGlass(UIView *view, CGFloat radius, BOOL capsule) {
     }
 }
 
+// Zero-allocation C class_getName check (fixes NSStringFromClass malloc storm in 000511.ips!)
+// Also checks owning UIViewController so XZSettingsNavigationController's native iOS 26
+// circular Done checkmark bar button is never touched by TikTok button hooks.
 BOOL XZIsOwnView(UIView *view) {
     for (UIView *walk = view; walk; walk = walk.superview) {
-        NSString *name = NSStringFromClass(walk.class);
-        if ([name hasPrefix:@"XZ"]) return YES;
+        const char *cn = class_getName(object_getClass(walk));
+        if (cn && cn[0] == 'X' && cn[1] == 'Z') return YES;
+        UIResponder *nr = walk.nextResponder;
+        if (nr && ![nr isKindOfClass:UIView.class]) {
+            const char *rcn = class_getName(object_getClass(nr));
+            if (rcn && rcn[0] == 'X' && rcn[1] == 'Z') return YES;
+        }
     }
     return NO;
 }
