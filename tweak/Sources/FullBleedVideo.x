@@ -10,14 +10,16 @@
 //   - ZERO `layoutSubviews` or `viewDidLayoutSubviews` hooks anywhere in this file.
 //   - ZERO UIKit / ObjC calls inside `-[TTPlayerView scaledRectFrom:ratio:scaleType:]` (called on
 //     TTPlayer's background C++ decoder thread — 100% lock-free pure C arithmetic & pointer table).
-//   - ONLY resizes genuinely VERTICAL videos & photos (`effectiveAspect >= 1.35`):
+//   - ONLY resizes genuinely VERTICAL videos & photos that fit the screen without heavy zoom
+//     (`effectiveAspect >= 1.72` and `screenAspect / effectiveAspect <= 1.28`):
 //       * Plain black letterbox/pillarbox borders baked around an image or video are stripped via
 //         a fast 48x48 stack-allocated luminance scan (cached once per UIImage) + AWEVideoModel's
 //         `_fakeLandscapeVideoInfo` / `_pillarBoxVideoInfo`.
-//       * Horizontal, square, short, or black-bordered "fake vertical" videos & photos are left
-//         100% UNRESIZED in TikTok's original normal viewport (`gNormalFeedH`, e.g. 0..843pt).
+//       * Horizontal, square, 4:5, 3:4, 2:3, short, or black-bordered "fake vertical" media are left
+//         100% UNRESIZED & UNZOOMED in TikTok's original normal viewport (`gNormalFeedH`).
 
-static const CGFloat kXZFullscreenMinPortraitAspect = 1.35;
+static const CGFloat kXZFullscreenMinPortraitAspect = 1.72;
+static const CGFloat kXZMaxAllowedZoomRatio = 1.28;
 static const void *kXZImageVertVerdictKey = &kXZImageVertVerdictKey;
 static const void *kXZCalcBlackBorderedKey = &kXZCalcBlackBorderedKey;
 static const void *kXZPhotoCellRecalcDoneKey = &kXZPhotoCellRecalcDoneKey;
@@ -173,9 +175,16 @@ static int xzAnalyzeImageVerticalVerdict(UIImage *img) {
     CGFloat realAspect = activeH / MAX(1.0, activeW);
 
     // Exclude plain black letterbox bars (>= 2/48 = ~4.1% solid black on BOTH top and bottom)
-    // AND require the stripped non-black media content itself to be vertical (>= 1.35).
+    // AND require the stripped non-black media content itself to fit the screen vertically without heavy zoom.
     BOOL hasTopAndBottomBlackBars = (topBlack >= 2 && bottomBlack >= 2);
-    int verdict = (!hasTopAndBottomBlackBars && realAspect >= kXZFullscreenMinPortraitAspect) ? 1 : 0;
+    BOOL fitsScreen = (realAspect >= kXZFullscreenMinPortraitAspect);
+    if (fitsScreen && gMainWinW >= 250.0 && gMainWinH >= 500.0) {
+        CGFloat screenAspect = gMainWinH / gMainWinW;
+        if (realAspect < screenAspect && (screenAspect / realAspect) > kXZMaxAllowedZoomRatio) {
+            fitsScreen = NO;
+        }
+    }
+    int verdict = (!hasTopAndBottomBlackBars && fitsScreen) ? 1 : 0;
     objc_setAssociatedObject(img, kXZImageVertVerdictKey, @(verdict), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return verdict;
 }
@@ -250,7 +259,7 @@ static CGRect xzVerticalExpandedFrame(CGFloat aspect, CGSize screenSize) {
                       newH);
 }
 
-// Main-thread only: check if `view` is inside a main feed table cell (height = winH - tabBarGap).
+// Main-thread only: check if `view` is inside a main feed, search video feed, or profile detail cell.
 static UIView *xzFindFeedCellRootOnMain(UIView *view, CGSize *outScreenSize) {
     if (![NSThread isMainThread] || !view || !view.window) return nil;
     UIWindow *win = view.window;
@@ -258,13 +267,13 @@ static UIView *xzFindFeedCellRootOnMain(UIView *view, CGSize *outScreenSize) {
     CGSize ws = win.bounds.size;
     if (ws.height < 500.0 || ws.width < 250.0) return nil;
 
-    UIView *feedTableCell = nil;
+    UIView *feedCell = nil;
     UIView *cellHeightHost = nil;
     for (UIView *w = view.superview; w && w != win; w = w.superview) {
-        if ([w isKindOfClass:UITableViewCell.class]) {
+        if ([w isKindOfClass:UITableViewCell.class] || [w isKindOfClass:UICollectionViewCell.class]) {
             CGSize ts = w.bounds.size;
-            if (ts.width >= ws.width * 0.90 && ts.height >= ws.height - 195.0 && ts.height <= ws.height + 2.0) {
-                feedTableCell = w;
+            if (ts.width >= ws.width * 0.90 && ts.height >= ws.height - 210.0 && ts.height <= ws.height + 2.0) {
+                feedCell = w;
                 if (ts.height < ws.height - 20.0) {
                     gNormalFeedH = ts.height;
                 }
@@ -273,14 +282,14 @@ static UIView *xzFindFeedCellRootOnMain(UIView *view, CGSize *outScreenSize) {
             return nil;
         }
         CGSize bs = w.bounds.size;
-        if (!cellHeightHost && bs.width >= ws.width * 0.90 && bs.height >= ws.height - 195.0 && bs.height < ws.height - 10.0) {
+        if (!cellHeightHost && bs.width >= ws.width * 0.90 && bs.height >= ws.height - 210.0 && bs.height < ws.height - 10.0) {
             cellHeightHost = w;
             gNormalFeedH = bs.height;
         }
     }
-    if (!feedTableCell) return nil;
-    if (outScreenSize) *outScreenSize = CGSizeMake(feedTableCell.bounds.size.width, ws.height);
-    return cellHeightHost ?: feedTableCell;
+    if (!feedCell) return nil;
+    if (outScreenSize) *outScreenSize = CGSizeMake(feedCell.bounds.size.width, ws.height);
+    return cellHeightHost ?: feedCell;
 }
 
 static int xzUnclipAncestorsOnceOnMain(UIView *startView, UIWindow *win) {
@@ -293,6 +302,12 @@ static int xzUnclipAncestorsOnceOnMain(UIView *startView, UIWindow *win) {
         if ([w isKindOfClass:UITableViewCell.class]) {
             if (w.clipsToBounds) { w.clipsToBounds = NO; w.layer.masksToBounds = NO; unclipped++; }
             UIView *cv = ((UITableViewCell *)w).contentView;
+            if (cv && cv.clipsToBounds) { cv.clipsToBounds = NO; cv.layer.masksToBounds = NO; }
+            continue;
+        }
+        if ([w isKindOfClass:UICollectionViewCell.class]) {
+            if (w.clipsToBounds) { w.clipsToBounds = NO; w.layer.masksToBounds = NO; unclipped++; }
+            UIView *cv = ((UICollectionViewCell *)w).contentView;
             if (cv && cv.clipsToBounds) { cv.clipsToBounds = NO; cv.layer.masksToBounds = NO; }
             continue;
         }
@@ -550,10 +565,49 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 %end
 %end
 
+static BOOL gCommentPanelActive;
+static __weak id gActivePlayerElement;
+
+static void xzRestorePlayerAfterCommentExit(id elem) {
+    if (![NSThread isMainThread] || !gCachedFullBleedOn || gMainWinW < 250.0 || gMainWinH < 500.0) return;
+    if (!elem) elem = gActivePlayerElement;
+    if (!elem) return;
+
+    UIView *container = xzIvarView(elem, "_playerContainerView");
+    UIView *host = xzIvarView(elem, "_playerContainerHostView");
+    if (container) {
+        if (!CGAffineTransformIsIdentity(container.transform)) {
+            container.transform = CGAffineTransformIdentity;
+        }
+        CGRect full = CGRectMake(0.0, 0.0, gMainWinW, gMainWinH);
+        if (fabs(container.frame.size.height - full.size.height) > 1.0
+            || fabs(container.frame.origin.y) > 1.0
+            || fabs(container.frame.origin.x) > 1.0) {
+            container.frame = full;
+        }
+        xzExpandPlayerTreeOnAttach(container, full.size, 0);
+    }
+    if (host) {
+        if (!CGAffineTransformIsIdentity(host.transform)) {
+            host.transform = CGAffineTransformIdentity;
+        }
+        CGRect full = CGRectMake(0.0, 0.0, gMainWinW, gMainWinH);
+        if (fabs(host.frame.size.height - full.size.height) > 1.0
+            || fabs(host.frame.origin.y) > 1.0) {
+            host.frame = full;
+        }
+        UIView *ttPlayer = xzFindTTPlayerViewInSubtree(host, 0);
+        if (ttPlayer && [ttPlayer respondsToSelector:@selector(_updateVideoFrame)]) {
+            [ttPlayer _updateVideoFrame];
+        }
+    }
+}
+
 %group XZFeedPlayerBottom
 %hook TTKFeedInteractionPlayerContainerElement
 - (void)p_updateSmallDeviceBottomSpacePlacementForModel:(id)model {
     %orig(model);
+    gActivePlayerElement = self;
     if ([NSThread isMainThread] && gCachedFullBleedOn) {
         UIView *host = xzIvarView(self, "_playerContainerHostView") ?: xzIvarView(self, "_playerContainerView");
         UIView *ttPlayer = host ? xzFindTTPlayerViewInSubtree(host, 0) : nil;
@@ -564,6 +618,25 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
                 [ttPlayer _updateVideoFrame];
             }
         }
+    }
+}
+- (void)transformCurrentVideoWithConfig:(id)cfg {
+    gActivePlayerElement = self;
+    %orig(cfg);
+    if ([NSThread isMainThread] && gCachedFullBleedOn && !gCommentPanelActive) {
+        __weak id weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.32 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!gCommentPanelActive) {
+                xzRestorePlayerAfterCommentExit(weakSelf);
+            }
+        });
+    }
+}
+- (void)p_reset {
+    gActivePlayerElement = self;
+    %orig;
+    if ([NSThread isMainThread] && gCachedFullBleedOn) {
+        xzRestorePlayerAfterCommentExit(self);
     }
 }
 - (BOOL)p_shouldReserveSmallDeviceBottomSpaceForViewportSize:(CGSize)size {
@@ -790,12 +863,15 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
         && fabs(bounds.size.height - gMainWinH) < 4.0
         && ratio > 0.05) {
         CGFloat rawAspect = 1.0 / (CGFloat)ratio;
+        CGFloat screenAspect = bounds.size.height / bounds.size.width;
+        BOOL fitsWithoutHeavyZoom = (rawAspect >= kXZFullscreenMinPortraitAspect)
+            && (rawAspect >= screenAspect || (screenAspect / rawAspect) <= kXZMaxAllowedZoomRatio);
         uintptr_t selfPtr = (uintptr_t)(__bridge void *)self;
         BOOL isBlackBordered = xzIsPlayerMarkedNonVertical(selfPtr);
-        if (!isBlackBordered && rawAspect >= kXZFullscreenMinPortraitAspect) {
+        if (!isBlackBordered && fitsWithoutHeavyZoom) {
             return xzVerticalExpandedFrame(rawAspect, bounds.size);
         }
-        // Non-vertical OR plain-black-bordered video: keep TikTok's exact untouched normal viewport!
+        // Non-vertical, doesn't fit screen cleanly, OR plain-black-bordered video: DO NOT ZOOM!
         CGFloat normH = xzEffectiveNormalFeedHeight();
         if (normH >= 400.0) {
             CGRect normalBounds = CGRectMake(bounds.origin.x, bounds.origin.y, bounds.size.width, normH);
@@ -1200,6 +1276,38 @@ static void xzMakeDetailBottomBarTransparent(id svc) {
 %end
 %end
 
+%group XZDetailTableService
+%hook TTKFeedDetailTableViewService
+- (double)_cellHeight {
+    double orig = %orig;
+    if ([NSThread isMainThread] && gCachedFullBleedOn && gMainWinH >= 500.0 && orig >= gMainWinH - 210.0 && orig < gMainWinH - 2.0) {
+        if (gNormalFeedH < 400.0) gNormalFeedH = orig;
+        return gMainWinH;
+    }
+    return orig;
+}
+%end
+%end
+
+%group XZCommentPanelRestore
+%hook TTKCommentPanelViewController
+- (void)commentContainerDidAppearOnScreen {
+    gCommentPanelActive = YES;
+    %orig;
+}
+- (void)commentContainerDidDisappearOnScreen {
+    gCommentPanelActive = NO;
+    %orig;
+    if ([NSThread isMainThread] && gCachedFullBleedOn) {
+        xzRestorePlayerAfterCommentExit(nil);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!gCommentPanelActive) xzRestorePlayerAfterCommentExit(nil);
+        });
+    }
+}
+%end
+%end
+
 %ctor {
     gCachedFullBleedOn = XZPref(XZKeyFullBleedVideo);
     int count = 0;
@@ -1209,6 +1317,8 @@ static void xzMakeDetailBottomBarTransparent(id svc) {
     if (NSClassFromString(@"AWENewAwemeDetailTableView")) { %init(XZDetailTableUnclip); count++; }
     if (NSClassFromString(@"TTKNewAwemeDetailTableWrapperView")) { %init(XZDetailWrapperUnclip); count++; }
     if (NSClassFromString(@"TTKFeedDetailBottomBarViewService")) { %init(XZDetailBottomBarService); count++; }
+    if (NSClassFromString(@"TTKFeedDetailTableViewService")) { %init(XZDetailTableService); count++; }
+    if (NSClassFromString(@"TTKCommentPanelViewController")) { %init(XZCommentPanelRestore); count++; }
     if (NSClassFromString(@"TTKFeedInteractionPlayerContainerElement")) { %init(XZFeedPlayerBottom); count++; }
     if (NSClassFromString(@"AWEPlayVideoPlayerControllerBackgroundView")) { %init(XZPlayerBgView); count++; }
     if (NSClassFromString(@"TTKFeedPlayerContainerView")) { %init(XZFeedPlayerContainer); count++; }
