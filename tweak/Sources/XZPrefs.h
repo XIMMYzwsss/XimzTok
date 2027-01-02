@@ -22,6 +22,8 @@ extern NSString *const XZKeyReceiptMessages;
 extern NSString *const XZKeyReceiptStories;
 extern NSString *const XZKeyReceiptProfile;
 extern NSString *const XZKeyReceiptVideo;
+extern NSString *const XZKeyReceiptTyping;
+extern NSString *const XZKeyReceiptOnline;
 
 BOOL XZPref(NSString *key);
 void XZSetPref(NSString *key, BOOL value);

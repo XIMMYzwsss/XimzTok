@@ -182,15 +182,17 @@ static void xzApplyFlagToLabel(UILabel *label, NSString *flag, BOOL prepend) {
     if (attr.length > 0) {
         NSDictionary *attrs = [attr attributesAtIndex:(prepend ? 0 : attr.length - 1) effectiveRange:NULL];
         NSMutableAttributedString *mut = [attr mutableCopy];
-        NSString *piece = prepend ? [NSString stringWithFormat:@"%@ ", flag] : [NSString stringWithFormat:@" %@", flag];
+        NSString *piece = prepend
+            ? [NSString stringWithFormat:@"%@ \u00B7 ", flag]
+            : [NSString stringWithFormat:@" \u00B7 %@", flag];
         NSAttributedString *flagAttr = [[NSAttributedString alloc] initWithString:piece attributes:attrs];
         if (prepend) [mut insertAttributedString:flagAttr atIndex:0];
         else [mut appendAttributedString:flagAttr];
         label.attributedText = mut;
     } else {
         label.text = prepend
-            ? [NSString stringWithFormat:@"%@ %@", flag, plain]
-            : [NSString stringWithFormat:@"%@ %@", plain, flag];
+            ? [NSString stringWithFormat:@"%@ \u00B7 %@", flag, plain]
+            : [NSString stringWithFormat:@"%@ \u00B7 %@", plain, flag];
     }
 }
 
@@ -311,14 +313,14 @@ static id xzAppendFlagToTextValue(id textVal, NSString *flag) {
     if ([textVal isKindOfClass:NSString.class]) {
         NSString *s = (NSString *)textVal;
         if (!s.length || xzTextHasFlagEmoji(s)) return s;
-        return [NSString stringWithFormat:@"%@ %@", s, flag];
+        return [NSString stringWithFormat:@"%@ \u00B7 %@", s, flag];
     }
     if ([textVal isKindOfClass:NSAttributedString.class]) {
         NSAttributedString *as = (NSAttributedString *)textVal;
         if (!as.length || xzTextHasFlagEmoji(as.string)) return as;
         NSDictionary *attrs = [as attributesAtIndex:(as.length - 1) effectiveRange:NULL];
         NSMutableAttributedString *mut = [as mutableCopy];
-        [mut appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@" %@", flag] attributes:attrs]];
+        [mut appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@" \u00B7 %@", flag] attributes:attrs]];
         return mut;
     }
     return textVal;

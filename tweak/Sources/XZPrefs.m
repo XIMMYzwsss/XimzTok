@@ -19,6 +19,8 @@ NSString *const XZKeyReceiptMessages = @"xz_receipt_messages";
 NSString *const XZKeyReceiptStories = @"xz_receipt_stories";
 NSString *const XZKeyReceiptProfile = @"xz_receipt_profile";
 NSString *const XZKeyReceiptVideo = @"xz_receipt_video";
+NSString *const XZKeyReceiptTyping = @"xz_receipt_typing";
+NSString *const XZKeyReceiptOnline = @"xz_receipt_online";
 
 static BOOL gCachedOLED = YES;
 static BOOL gCachedGlass = YES;
@@ -31,6 +33,8 @@ static BOOL gCachedReceiptMessages = YES;
 static BOOL gCachedReceiptStories = YES;
 static BOOL gCachedReceiptProfile = YES;
 static BOOL gCachedReceiptVideo = YES;
+static BOOL gCachedReceiptTyping = YES;
+static BOOL gCachedReceiptOnline = YES;
 
 static NSString *gCachedTabBarStyle = @"split";
 static NSString *gCachedCustomFontFile = @"";
@@ -55,6 +59,8 @@ static void xzLoadCache(void) {
             XZKeyReceiptStories: @YES,
             XZKeyReceiptProfile: @YES,
             XZKeyReceiptVideo: @YES,
+            XZKeyReceiptTyping: @YES,
+            XZKeyReceiptOnline: @YES,
         }];
         gCachedOLED = [d boolForKey:XZKeyOLED];
         gCachedGlass = [d boolForKey:XZKeyGlass];
@@ -67,6 +73,8 @@ static void xzLoadCache(void) {
         gCachedReceiptStories = [d boolForKey:XZKeyReceiptStories];
         gCachedReceiptProfile = [d boolForKey:XZKeyReceiptProfile];
         gCachedReceiptVideo = [d boolForKey:XZKeyReceiptVideo];
+        gCachedReceiptTyping = [d boolForKey:XZKeyReceiptTyping];
+        gCachedReceiptOnline = [d boolForKey:XZKeyReceiptOnline];
 
         NSString *style = [d stringForKey:XZKeyTabBarStyle];
         gCachedTabBarStyle = ([style isEqualToString:@"default"] || [style isEqualToString:@"split"]) ? style : @"split";
@@ -88,6 +96,8 @@ BOOL XZPref(NSString *key) {
     if (key == XZKeyReceiptStories || [key isEqualToString:XZKeyReceiptStories]) return gCachedReceiptStories;
     if (key == XZKeyReceiptProfile || [key isEqualToString:XZKeyReceiptProfile]) return gCachedReceiptProfile;
     if (key == XZKeyReceiptVideo || [key isEqualToString:XZKeyReceiptVideo]) return gCachedReceiptVideo;
+    if (key == XZKeyReceiptTyping || [key isEqualToString:XZKeyReceiptTyping]) return gCachedReceiptTyping;
+    if (key == XZKeyReceiptOnline || [key isEqualToString:XZKeyReceiptOnline]) return gCachedReceiptOnline;
     return [NSUserDefaults.standardUserDefaults boolForKey:key];
 }
 
@@ -106,6 +116,8 @@ void XZSetPref(NSString *key, BOOL value) {
     else if ([key isEqualToString:XZKeyReceiptStories]) gCachedReceiptStories = value;
     else if ([key isEqualToString:XZKeyReceiptProfile]) gCachedReceiptProfile = value;
     else if ([key isEqualToString:XZKeyReceiptVideo]) gCachedReceiptVideo = value;
+    else if ([key isEqualToString:XZKeyReceiptTyping]) gCachedReceiptTyping = value;
+    else if ([key isEqualToString:XZKeyReceiptOnline]) gCachedReceiptOnline = value;
     [defaults synchronize];
     [NSNotificationCenter.defaultCenter postNotificationName:XZPrefsDidChangeNotification object:nil];
 }
@@ -155,7 +167,8 @@ void XZResetPrefs(void) {
     NSArray<NSString *> *allKeys = @[
         XZKeyOLED, XZKeyGlass, XZKeyHideAds, XZKeyFullBleedVideo, XZKeyTabBarStyle,
         XZKeyCountryFlag, XZKeyCustomFont, XZKeyCustomFontFile, XZKeyCustomFontName,
-        XZKeyRemoveReceipts, XZKeyReceiptMessages, XZKeyReceiptStories, XZKeyReceiptProfile, XZKeyReceiptVideo
+        XZKeyRemoveReceipts, XZKeyReceiptMessages, XZKeyReceiptStories, XZKeyReceiptProfile,
+        XZKeyReceiptVideo, XZKeyReceiptTyping, XZKeyReceiptOnline
     ];
     for (NSString *key in allKeys) {
         [defaults removeObjectForKey:key];
@@ -171,6 +184,8 @@ void XZResetPrefs(void) {
     gCachedReceiptStories = YES;
     gCachedReceiptProfile = YES;
     gCachedReceiptVideo = YES;
+    gCachedReceiptTyping = YES;
+    gCachedReceiptOnline = YES;
     gCachedTabBarStyle = @"split";
     gCachedCustomFontFile = @"";
     gCachedCustomFontName = @"";

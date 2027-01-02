@@ -162,6 +162,14 @@ void XZPresentSettings(void) {
               @"d": @"Watch videos & uploads without appearing in Post Views",
               @"k": XZKeyReceiptVideo,
               @"live": @YES},
+            @{@"t": @"Typing indicator",
+              @"d": @"Type in DMs without showing 'Typing…' to the other person",
+              @"k": XZKeyReceiptTyping,
+              @"live": @YES},
+            @{@"t": @"Online / active status",
+              @"d": @"Browse TikTok without reporting active status",
+              @"k": XZKeyReceiptOnline,
+              @"live": @YES},
         ]];
     }
 
@@ -171,7 +179,7 @@ void XZPresentSettings(void) {
           @"rows": @[
               @{@"t": @"Liquid glass", @"d": @"Tab bar, search, comments, DMs and buttons", @"k": XZKeyGlass},
               @{@"t": @"Tab bar style", @"d": @"Default single bar or split 3-piece layout", @"k": XZKeyTabBarStyle, @"kind": @"picker"},
-              @{@"t": @"Full-screen video", @"d": @"Stretch videos down under the tab bar", @"k": XZKeyFullBleedVideo},
+              @{@"t": @"Full-screen video", @"d": @"Stretch vertical videos & photos under the tab bar", @"k": XZKeyFullBleedVideo},
               @{@"t": @"Country flag on usernames", @"d": @"Show creator's country flag on videos and real profiles", @"k": XZKeyCountryFlag, @"live": @YES},
               @{@"t": @"Block ads", @"d": @"Hide splash, feed, comment and profile ads", @"k": XZKeyHideAds},
               @{@"t": @"OLED black", @"d": @"Turn dark grey and navy surfaces pure black", @"k": XZKeyOLED},

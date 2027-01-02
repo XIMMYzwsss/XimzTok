@@ -292,13 +292,70 @@ static void xzClearBackdropSubviews(UIView *view, UIView *glass) {
     }
 }
 
-// Prevent ever stacking a second liquid glass capsule inside an ancestor that already has glass.
+// Recursively hide any smaller inner kXZChromeGlassKey pod when an outer button/container already has glass
+// (universal fix for "small liquid glass circle inside a bigger liquid glass circle").
+static void xzStripDescendantGlass(UIView *outerView, UIView *keepGlass, NSInteger depth) {
+    if (!outerView || depth > 4) return;
+    for (UIView *sub in outerView.subviews) {
+        if (sub == keepGlass) continue;
+        UIVisualEffectView *dg = objc_getAssociatedObject(sub, kXZChromeGlassKey);
+        if (dg && dg != keepGlass && !dg.hidden) {
+            dg.hidden = YES;
+        }
+        xzStripDescendantGlass(sub, keepGlass, depth + 1);
+    }
+}
+
+static BOOL xzContainerHasSiblingOrNativeGlass(UIView *container, UIView *excludeBranch) {
+    if (!container) return NO;
+    if ([container respondsToSelector:@selector(isLiquidGlassEnabled)]) {
+        if (((BOOL (*)(id, SEL))objc_msgSend)(container, @selector(isLiquidGlassEnabled))) return YES;
+    }
+    SEL cfgSel = NSSelectorFromString(@"liquidGlassConfiguration");
+    if ([container respondsToSelector:cfgSel]) {
+        if (((id (*)(id, SEL))objc_msgSend)(container, cfgSel) != nil) return YES;
+    }
+    Class glassEffectCls = NSClassFromString(@"UIGlassEffect");
+    CGSize cs = container.bounds.size;
+    BOOL compactButtonBox = (cs.width <= 96.0 && cs.height <= 96.0);
+    for (UIView *sub in container.subviews) {
+        if (sub == excludeBranch || sub.hidden || sub.alpha < 0.03) continue;
+        NSString *cls = NSStringFromClass(sub.class);
+        if ([cls containsString:@"LiquidGlass"]) return YES;
+        if ([sub isKindOfClass:UIVisualEffectView.class]) {
+            UIVisualEffect *eff = ((UIVisualEffectView *)sub).effect;
+            if (eff && ((glassEffectCls && [eff isKindOfClass:glassEffectCls]) || compactButtonBox)) {
+                return YES;
+            }
+        }
+        // Check 1 level deeper inside wrapper subviews (e.g. TUXButton._backgroundView -> UIGlassEffect)
+        for (UIView *gsub in sub.subviews) {
+            if (gsub == excludeBranch || gsub.hidden || gsub.alpha < 0.03) continue;
+            NSString *gcls = NSStringFromClass(gsub.class);
+            if ([gcls containsString:@"LiquidGlass"]) return YES;
+            if ([gsub isKindOfClass:UIVisualEffectView.class]) {
+                UIVisualEffect *eff = ((UIVisualEffectView *)gsub).effect;
+                if (eff && ((glassEffectCls && [eff isKindOfClass:glassEffectCls]) || compactButtonBox)) {
+                    return YES;
+                }
+            }
+        }
+    }
+    return NO;
+}
+
+// Prevent ever stacking a second smaller liquid glass circle/pill inside an ancestor that already has glass.
 static BOOL xzHasAncestorGlass(UIView *view) {
-    for (UIView *walk = view.superview; walk; walk = walk.superview) {
+    UIView *prevBranch = view;
+    for (UIView *walk = view.superview; walk; prevBranch = walk, walk = walk.superview) {
         UIVisualEffectView *ag = objc_getAssociatedObject(walk, kXZChromeGlassKey);
         if (ag && !ag.hidden) return YES;
         NSString *name = NSStringFromClass(walk.class);
         if ([name containsString:@"LiquidGlass"] || [name isEqualToString:@"TTKTabBar"]) return YES;
+        CGSize ws = walk.bounds.size;
+        if (ws.width > 0.0 && ws.width <= 320.0 && ws.height > 0.0 && ws.height <= 96.0) {
+            if (xzContainerHasSiblingOrNativeGlass(walk, prevBranch)) return YES;
+        }
     }
     return NO;
 }
@@ -440,6 +497,7 @@ static void xzApplyChromeGlass(UIView *view, BOOL circle, BOOL search) {
     if (glass.hidden) glass.hidden = NO;
     xzClearViewBgIfNeeded(view, YES);
     xzClearBackdropSubviews(view, glass);
+    xzStripDescendantGlass(view, glass, 0);
 
     NSString *clsName = NSStringFromClass(view.class);
     if (!gLoggedClasses) gLoggedClasses = [NSMutableSet set];
@@ -599,7 +657,33 @@ static void xzForceIconGlassPod(UIView *view) {
     if (glass.hidden) glass.hidden = NO;
     xzClearViewBgIfNeeded(view, NO);
     xzClearBackdropSubviews(view, glass);
+    xzStripDescendantGlass(view, glass, 0);
 }
+
+// Universal native-glass observer: whenever TikTok dynamically inserts a native UIGlassEffect
+// UIVisualEffectView inside a button/icon container, hide any smaller inner XimzTok glass circle!
+%hook UIVisualEffectView
+- (void)didMoveToSuperview {
+    %orig;
+    if (!XZPref(XZKeyGlass)) return;
+    UIView *sup = self.superview;
+    if (!sup || XZIsOwnView(self)) return;
+    Class glassEffectCls = NSClassFromString(@"UIGlassEffect");
+    if (self.effect && glassEffectCls && [self.effect isKindOfClass:glassEffectCls]) {
+        CGSize ss = sup.bounds.size;
+        if (ss.width <= 320.0 && ss.height <= 96.0) {
+            UIVisualEffectView *ownOnSup = objc_getAssociatedObject(sup, kXZChromeGlassKey);
+            if (ownOnSup && ownOnSup != self && !ownOnSup.hidden) {
+                ownOnSup.hidden = YES;
+            }
+            xzStripDescendantGlass(sup, (UIView *)self, 0);
+            if (sup.superview && sup.superview.bounds.size.width <= 120.0 && sup.superview.bounds.size.height <= 96.0) {
+                xzStripDescendantGlass(sup.superview, (UIView *)self, 0);
+            }
+        }
+    }
+}
+%end
 
 // Navigation, profile, sheet, and action icon buttons -> circular/pill Liquid Glass pods!
 // (Home top-left LIVE and Home top-right SEARCH are explicitly excluded via xzInsideExcludedArea.)
@@ -1091,11 +1175,19 @@ static void xzHideBarGradientLayers(id barObj, UIView *view, UIView *glass) {
 }
 
 static void xzClearBarBackdropsDeep(UIView *node, UIView *glass, CGSize barSize, NSInteger depth) {
-    if (!node || depth > 2 || barSize.width < 40.0) return;
+    if (!node || depth > 3 || barSize.width < 40.0) return;
     Class glassEffectCls = NSClassFromString(@"UIGlassEffect");
     for (UIView *sub in node.subviews) {
         if (sub == glass || sub.hidden) continue;
-        if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIImageView.class]) continue;
+        if ([sub isKindOfClass:UILabel.class]) continue;
+        // Keep small leading/trailing icons (16x16..32x32), but hide full-bar 9-slice backdrop UIImageViews!
+        if ([sub isKindOfClass:UIImageView.class]) {
+            if (sub.bounds.size.width >= barSize.width * 0.82 && sub.bounds.size.height >= barSize.height * 0.72) {
+                sub.hidden = YES;
+                sub.alpha = 0.0;
+            }
+            continue;
+        }
         // Do not wipe small trailing CTA pills (e.g. "Next episode" button), only full-bar backdrops!
         if (sub.bounds.size.width >= barSize.width * 0.82 && sub.bounds.size.height >= barSize.height * 0.72) {
             if ([sub isKindOfClass:UIVisualEffectView.class]) {
@@ -1109,6 +1201,35 @@ static void xzClearBarBackdropsDeep(UIView *node, UIView *glass, CGSize barSize,
             xzClearViewBgIfNeeded(sub, NO);
             xzHideBarGradientLayers(sub, sub, glass);
             xzClearBarBackdropsDeep(sub, glass, barSize, depth + 1);
+        }
+    }
+}
+
+static void xzClearBarWrapperAncestors(UIView *barView, UIView *glass) {
+    if (!barView) return;
+    CGSize bs = barView.bounds.size;
+    UIView *child = barView;
+    int hops = 0;
+    for (UIView *sup = barView.superview; sup && hops < 3; child = sup, sup = sup.superview, hops++) {
+        CGSize ss = sup.bounds.size;
+        if (ss.height > 96.0) break;
+        xzClearViewBgIfNeeded(sup, NO);
+        xzHideBarGradientLayers(sup, sup, glass);
+        UIView *colBg = xzSafeIvarView(sup, @"_coloredBackgroundView");
+        if (colBg && !colBg.hidden) { xzClearViewBgIfNeeded(colBg, NO); colBg.hidden = YES; }
+        UIView *sep = xzSafeIvarView(sup, @"_separationView");
+        if (sep && !sep.hidden) sep.hidden = YES;
+        for (UIView *sib in sup.subviews) {
+            if (sib == child || sib == glass || sib.hidden) continue;
+            if ([sib isKindOfClass:UILabel.class] || [sib isKindOfClass:UIControl.class]) continue;
+            if (bs.width > 40.0 && sib.bounds.size.width >= bs.width * 0.82 && sib.bounds.size.height >= bs.height * 0.70) {
+                if ([sib isKindOfClass:UIImageView.class]) {
+                    sib.hidden = YES;
+                } else {
+                    xzClearViewBgIfNeeded(sib, NO);
+                    xzHideBarGradientLayers(sib, sib, glass);
+                }
+            }
         }
     }
 }
@@ -1163,6 +1284,9 @@ static void xzForceBarOrCardGlass(UIView *view) {
     if (glass && !glass.hidden && glass.superview == view) {
         NSValue *prevCheck = objc_getAssociatedObject(view, kXZChromeFrameKey);
         if (prevCheck && CGRectEqualToRect(prevCheck.CGRectValue, glassRect)) {
+            xzClearViewBgIfNeeded(view, NO);
+            xzClearBarBackdropsDeep(view, glass, s, 0);
+            xzClearBarWrapperAncestors(view, glass);
             return;
         }
     }
@@ -1178,7 +1302,34 @@ static void xzForceBarOrCardGlass(UIView *view) {
     xzHideBarGradientLayers(view, view, glass);
     xzClearViewBgIfNeeded(view, NO);
     xzClearBarBackdropsDeep(view, glass, s, 0);
+    xzClearBarWrapperAncestors(view, glass);
+    xzStripDescendantGlass(view, glass, 0);
 }
+
+// Block TTKBannerStandardRenderBridge from painting the old dark Playlist banner background behind our glass!
+%group XZBannerRenderBridge
+%hook TTKBannerStandardRenderBridge
+- (void)applyExternalBackgroundStyleWithEnabled:(BOOL)enabled backgroundColor:(id)bgColor gradientLayer:(id)gradLayer {
+    if (XZPref(XZKeyGlass)) {
+        if ([gradLayer isKindOfClass:CALayer.class]) {
+            CALayer *ly = (CALayer *)gradLayer;
+            ly.hidden = YES;
+            ly.opacity = 0.0f;
+        }
+        %orig(NO, UIColor.clearColor, nil);
+        SEL hostSel = NSSelectorFromString(@"hostView");
+        if (hostSel && [self respondsToSelector:hostSel]) {
+            id host = ((id (*)(id, SEL))objc_msgSend)(self, hostSel);
+            if ([host isKindOfClass:UIView.class]) {
+                xzClearViewBgIfNeeded((UIView *)host, NO);
+            }
+        }
+        return;
+    }
+    %orig(enabled, bgColor, gradLayer);
+}
+%end
+%end
 
 // Standardized Swift BannerBodyControl — the ACTUAL inner bar inside TTKPlaylistStandardBannerContainerView!
 %group XZStdBannerBodyControl
@@ -1309,6 +1460,26 @@ static void xzForceBarOrCardGlass(UIView *view) {
 
 %group XZFeedBottomBarContainer
 %hook TTKFeedBottomBarContainerView
+- (void)updateColorBackgroundViewLayout:(id)arg {
+    %orig(arg);
+    if (XZPref(XZKeyGlass)) {
+        UIView *bg = xzSafeIvarView(self, @"_coloredBackgroundView");
+        if (bg) { xzClearViewBgIfNeeded(bg, NO); bg.hidden = YES; bg.alpha = 0.0; }
+        UIView *sep = xzSafeIvarView(self, @"_separationView");
+        if (sep) sep.hidden = YES;
+        xzClearViewBgIfNeeded((UIView *)self, NO);
+    }
+}
+- (void)updateCurrentBottomViewLayout:(id)arg {
+    %orig(arg);
+    if (XZPref(XZKeyGlass)) {
+        UIView *bg = xzSafeIvarView(self, @"_coloredBackgroundView");
+        if (bg) { xzClearViewBgIfNeeded(bg, NO); bg.hidden = YES; bg.alpha = 0.0; }
+        UIView *sep = xzSafeIvarView(self, @"_separationView");
+        if (sep) sep.hidden = YES;
+        xzClearViewBgIfNeeded((UIView *)self, NO);
+    }
+}
 - (void)didMoveToWindow {
     %orig;
     UIView *v = (UIView *)self;
@@ -1442,23 +1613,27 @@ static void xzRefreshProfileRelationButtons(id relView) {
 %end
 
 // Profile Share / Bell / Back / More nav bar item background circles!
+// Only pod ONE layer (never both _backgroundModeView AND hitTargetView, which created a small circle inside a bigger circle).
 static void xzGlassProfileNavItem(id comp) {
     if (!comp || !XZPref(XZKeyGlass)) return;
     UIView *bgMode = xzSafeIvarView(comp, @"_backgroundModeView");
-    if (bgMode) {
+    UIView *hitTarget = nil;
+    SEL hitSel = NSSelectorFromString(@"hitTargetView");
+    if (hitSel && [comp respondsToSelector:hitSel]) {
+        id target = ((id (*)(id, SEL))objc_msgSend)(comp, hitSel);
+        if ([target isKindOfClass:UIView.class]) hitTarget = (UIView *)target;
+    }
+    if (hitTarget) {
+        if (bgMode && bgMode != hitTarget) {
+            xzClearViewBgIfNeeded(bgMode, YES);
+            UIVisualEffectView *innerG = objc_getAssociatedObject(bgMode, kXZChromeGlassKey);
+            if (innerG && !innerG.hidden) innerG.hidden = YES;
+        }
+        xzForceIconGlassPod(hitTarget);
+    } else if (bgMode) {
         bgMode.hidden = NO;
         if (bgMode.alpha < 0.9) bgMode.alpha = 1.0;
         xzForceIconGlassPod(bgMode);
-    }
-    SEL hitSel = NSSelectorFromString(@"hitTargetView");
-    if ([comp respondsToSelector:hitSel]) {
-        @try {
-            id target = ((id (*)(id, SEL))objc_msgSend)(comp, hitSel);
-            if ([target isKindOfClass:UIView.class]) {
-                xzForceIconGlassPod((UIView *)target);
-            }
-        } @catch (__unused NSException *ex) {
-        }
     }
 }
 
@@ -1969,6 +2144,259 @@ static void xzGlassShareCellIconContainer(UIView *cell) {
 %end
 %end
 
+// ============================================================================
+// Center Feed Bottom Search / Playlist Bar Between Description Bottom & Timeline Bar
+// ============================================================================
+static const CGFloat kXZBottomBarLiftPt = 7.0;
+
+static void xzElevateFeedBottomBarConstraint(UIView *mainView) {
+    if (!mainView) return;
+    id cObj = xzSafeIvarObject(mainView, "_bottomViewBottomAnchor");
+    if (![cObj isKindOfClass:NSLayoutConstraint.class]) return;
+    NSLayoutConstraint *c = (NSLayoutConstraint *)cObj;
+    // Determine which side of the constraint is bottomView vs _bottomLayoutGuide / mainView
+    BOOL firstIsGuideOrMain = (c.firstItem == mainView || [c.firstItem isKindOfClass:UILayoutGuide.class]);
+    CGFloat desired = firstIsGuideOrMain ? kXZBottomBarLiftPt : -kXZBottomBarLiftPt;
+    if (fabs(c.constant - desired) > 0.5) {
+        c.constant = desired;
+    }
+}
+
+%group XZFeedMainBottomPosition
+%hook TTKFeedInteractionMainView
+- (void)setupBottomViewConstraints:(id)arg {
+    %orig(arg);
+    xzElevateFeedBottomBarConstraint((UIView *)self);
+}
+- (void)p_updateBottomViewConstraintsIfNeeded {
+    %orig;
+    xzElevateFeedBottomBarConstraint((UIView *)self);
+}
+- (void)updateBottomViewExistStateIfNeed {
+    %orig;
+    xzElevateFeedBottomBarConstraint((UIView *)self);
+}
+- (double)p_defaultLeftBottomAnchorConstantWithBottomView:(UIView *)bottomView {
+    double orig = %orig(bottomView);
+    if (bottomView && !bottomView.hidden && bottomView.alpha > 0.05) {
+        id leftC = xzSafeIvarObject(self, "_leftBottomAnchor");
+        if ([leftC isKindOfClass:NSLayoutConstraint.class]) {
+            NSLayoutConstraint *lc = (NSLayoutConstraint *)leftC;
+            if (lc.secondItem == bottomView) {
+                // Keep description gap balanced (~7pt) above the lifted Search/Playlist bar
+                return MIN(orig, -kXZBottomBarLiftPt);
+            }
+        }
+        return orig - (kXZBottomBarLiftPt - 1.0);
+    }
+    return orig;
+}
+%end
+%end
+
+// ============================================================================
+// Video Closed Captions / Subtitles Background -> See-Through Liquid Glass
+// ============================================================================
+static void xzGlassCLACaptionSticker(id stickerObj) {
+    if (![stickerObj isKindOfClass:UIView.class]) return;
+    UIView *sticker = (UIView *)stickerObj;
+    UIView *bgView = xzSafeIvarView(stickerObj, @"_backgroundView");
+    UIView *blurView = xzSafeIvarView(stickerObj, @"_backgroundBlurView");
+    UIView *bottomView = xzSafeIvarView(stickerObj, @"_bottomView");
+    UIView *target = (bgView && bgView.bounds.size.width >= 16.0 && bgView.bounds.size.height >= 14.0) ? bgView : sticker;
+    UIVisualEffectView *glass = objc_getAssociatedObject(target, kXZChromeGlassKey);
+
+    if (!XZPref(XZKeyGlass) || sticker.hidden || sticker.alpha < 0.05) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        return;
+    }
+
+    if (blurView) {
+        xzClearViewBgIfNeeded(blurView, NO);
+        if (!blurView.hidden) blurView.hidden = YES;
+    }
+    if (bottomView) {
+        xzClearViewBgIfNeeded(bottomView, NO);
+    }
+    if (bgView && bgView != target) {
+        xzClearViewBgIfNeeded(bgView, NO);
+    }
+    xzClearViewBgIfNeeded(sticker, NO);
+    xzClearViewBgIfNeeded(target, NO);
+
+    CGSize ts = target.bounds.size;
+    if (ts.width < 16.0 || ts.height < 14.0) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        return;
+    }
+
+    if (!glass) {
+        glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
+        glass.userInteractionEnabled = NO;
+        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        glass.layer.zPosition = -1;
+        glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        glass.contentView.backgroundColor = UIColor.clearColor;
+        glass.layer.borderWidth = 0.5;
+        glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        objc_setAssociatedObject(target, kXZChromeGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (glass.superview != target) [target insertSubview:glass atIndex:0];
+    else if (target.subviews.firstObject != glass) [target sendSubviewToBack:glass];
+
+    CGRect bounds = target.bounds;
+    NSValue *prev = objc_getAssociatedObject(target, kXZChromeFrameKey);
+    if (!prev || !CGRectEqualToRect(prev.CGRectValue, bounds)) {
+        glass.frame = bounds;
+        CGFloat rad = (target.layer.cornerRadius >= 4.0) ? target.layer.cornerRadius : 10.0;
+        XZShapeGlass(glass, rad, NO);
+        objc_setAssociatedObject(target, kXZChromeFrameKey, [NSValue valueWithCGRect:bounds], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (glass.hidden) glass.hidden = NO;
+}
+
+%group XZCLACaptionSticker
+%hook ACCClaCaptionStickerView
+- (void)p_setupBackgroundView {
+    %orig;
+    xzGlassCLACaptionSticker(self);
+}
+- (void)p_setupBackgroundBlurView {
+    %orig;
+    xzGlassCLACaptionSticker(self);
+}
+- (void)refreshUIWithCurrentCaptionWithViewModel:(id)vm {
+    %orig(vm);
+    xzGlassCLACaptionSticker(self);
+}
+- (void)updateWithCurrentCaptionViewModel:(id)vm {
+    %orig(vm);
+    xzGlassCLACaptionSticker(self);
+}
+- (void)didMoveToWindow {
+    %orig;
+    xzGlassCLACaptionSticker(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    xzGlassCLACaptionSticker(self);
+}
+%end
+%end
+
+static void xzGlassMediaSubtitleView(id subViewObj) {
+    if (![subViewObj isKindOfClass:UIView.class]) return;
+    UIView *container = (UIView *)subViewObj;
+    UIVisualEffectView *glass = objc_getAssociatedObject(container, kXZChromeGlassKey);
+    if (!XZPref(XZKeyGlass)) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        return;
+    }
+
+    // Strip opaque black NSBackgroundColorAttributeName from subtitle attributes & attributedText
+    id attrsObj = xzSafeIvarObject(subViewObj, "_attributes");
+    if ([attrsObj isKindOfClass:NSMutableDictionary.class]) {
+        NSMutableDictionary *dict = (NSMutableDictionary *)attrsObj;
+        if (dict[NSBackgroundColorAttributeName]) {
+            [dict removeObjectForKey:NSBackgroundColorAttributeName];
+        }
+    }
+
+    UIView *lblView = xzSafeIvarView(subViewObj, @"_subtitleLabel");
+    UILabel *lbl = [lblView isKindOfClass:UILabel.class] ? (UILabel *)lblView : nil;
+    if (!lbl || lbl.hidden || lbl.alpha < 0.05) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        return;
+    }
+
+    NSString *plain = lbl.text ?: lbl.attributedText.string;
+    NSString *trimmed = [plain stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!trimmed.length || lbl.frame.size.width < 10.0 || lbl.frame.size.height < 10.0) {
+        if (glass && !glass.hidden) glass.hidden = YES;
+        return;
+    }
+
+    if (lbl.attributedText.length > 0) {
+        __block BOOL hadBg = NO;
+        [lbl.attributedText enumerateAttribute:NSBackgroundColorAttributeName
+                                       inRange:NSMakeRange(0, lbl.attributedText.length)
+                                       options:0
+                                    usingBlock:^(id val, NSRange r, BOOL *stop) {
+            if (val) { hadBg = YES; *stop = YES; }
+        }];
+        if (hadBg) {
+            NSMutableAttributedString *mut = [lbl.attributedText mutableCopy];
+            [mut removeAttribute:NSBackgroundColorAttributeName range:NSMakeRange(0, mut.length)];
+            lbl.attributedText = mut;
+        }
+    }
+    xzClearViewBgIfNeeded(lbl, NO);
+
+    if (!glass) {
+        glass = [[UIVisualEffectView alloc] initWithEffect:XZGlassEffect()];
+        glass.userInteractionEnabled = NO;
+        glass.layer.zPosition = -1;
+        glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        glass.contentView.backgroundColor = UIColor.clearColor;
+        glass.layer.borderWidth = 0.5;
+        glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        objc_setAssociatedObject(container, kXZChromeGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (glass.superview != container) [container insertSubview:glass belowSubview:lbl];
+
+    CGRect pillRect = CGRectInset(lbl.frame, -8.0, -4.0);
+    NSValue *prev = objc_getAssociatedObject(container, kXZChromeFrameKey);
+    if (!prev || !CGRectEqualToRect(prev.CGRectValue, pillRect)) {
+        glass.frame = pillRect;
+        XZShapeGlass(glass, 9.0, NO);
+        objc_setAssociatedObject(container, kXZChromeFrameKey, [NSValue valueWithCGRect:pillRect], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (glass.hidden) glass.hidden = NO;
+}
+
+%group XZMediaSubtitleGlass
+%hook TTKMediaSubtitleView
+- (id)initWithSubtitleOptions:(id)opts {
+    id res = %orig(opts);
+    if (res) xzGlassMediaSubtitleView(res);
+    return res;
+}
+- (void)updateWithCaption:(id)cap {
+    %orig(cap);
+    xzGlassMediaSubtitleView(self);
+}
+- (void)updatePositionWithContainerSize:(CGSize)sz {
+    %orig(sz);
+    xzGlassMediaSubtitleView(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    xzGlassMediaSubtitleView(self);
+}
+%end
+%end
+
+%group XZCLACaptionGradient
+%hook _TtC13TikTokCLAImpl23C24yCaptionGradientView
+- (void)didMoveToWindow {
+    %orig;
+    if (XZPref(XZKeyGlass)) {
+        UIView *v = (UIView *)self;
+        if (!v.hidden) v.hidden = YES;
+        if (v.alpha > 0.001) v.alpha = 0.0;
+    }
+}
+- (void)layoutSubviews {
+    %orig;
+    if (XZPref(XZKeyGlass)) {
+        UIView *v = (UIView *)self;
+        if (!v.hidden) v.hidden = YES;
+        if (v.alpha > 0.001) v.alpha = 0.0;
+    }
+}
+%end
+%end
+
 %ctor {
     %init;
     if (objc_getClass("_TtC8TUXSwift27TUXNavBarIconButtonItemView")) %init(XZTuxSwiftNavIcon);
@@ -2069,4 +2497,9 @@ static void xzGlassShareCellIconContainer(UIView *cell) {
     if (objc_getClass("_TtC17TikTokIMImplSwift18ChatInputStageView")) %init(XZIMChatInputStage);
     if (objc_getClass("_TtC17TikTokIMImplSwiftP33_0440A4F47D4EC7CA59C3FD900FF502E217ChatInputTextView")) %init(XZIMChatInputText);
     if (NSClassFromString(@"AWEIMShareAndForwardInputCommentView")) %init(XZIMShareCommentInput);
+    if (NSClassFromString(@"TTKBannerStandardRenderBridge")) %init(XZBannerRenderBridge);
+    if (NSClassFromString(@"TTKFeedInteractionMainView")) %init(XZFeedMainBottomPosition);
+    if (NSClassFromString(@"ACCClaCaptionStickerView")) %init(XZCLACaptionSticker);
+    if (NSClassFromString(@"TTKMediaSubtitleView")) %init(XZMediaSubtitleGlass);
+    if (objc_getClass("_TtC13TikTokCLAImpl23C24yCaptionGradientView")) %init(XZCLACaptionGradient);
 }

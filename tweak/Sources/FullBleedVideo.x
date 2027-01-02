@@ -6,24 +6,179 @@
 #import "XZPrefs.h"
 #import "XZLog.h"
 
-// Zero-Hang, Thread-Safe Full-Screen Video & Swipeable Photo-Carousel Layout (TikTok 48.3.0):
-//   - ZERO `layoutSubviews` or `viewDidLayoutSubviews` hooks anywhere in this file — completely
-//     immune to iOS 26/27 Swift ObservationTracking layout loops.
-//   - ZERO UIKit / ObjC calls inside `-[TTPlayerView scaledRectFrom:ratio:scaleType:]` — TTPlayer
-//     invokes this on its C++ decoder thread while scrolling, so touching UIView/CALayer/KVO on
-//     that thread previously deadlocked `NSKeyValueObservationInfoLock` on Thread 0 while audio
-//     kept playing in the background. Now 100% pure lock-free floating-point math!
-//   - Intercepts container frames at `-setFrame:` (main thread only, before `%orig`) and hooks
-//     `TTKPhotoModeImageLayoutCalculator` directly so both videos and photos lay out in 1 pass:
-//       * Portrait media (height/width >= 1.45, e.g. 9:16, 2:3): uniform AspectFill (0..winH), centered.
-//       * Smaller aspect ratios (< 1.45, e.g. 4:5, 3:4, 1:1, 16:9): unresized AspectFit, centered in (0..winH).
+// Zero-Hang, Thread-Safe Vertical-Only Full-Screen Video & Photo Layout (TikTok 48.3.0):
+//   - ZERO `layoutSubviews` or `viewDidLayoutSubviews` hooks anywhere in this file.
+//   - ZERO UIKit / ObjC calls inside `-[TTPlayerView scaledRectFrom:ratio:scaleType:]` (called on
+//     TTPlayer's background C++ decoder thread — 100% lock-free pure C arithmetic & pointer table).
+//   - ONLY resizes genuinely VERTICAL videos & photos (`effectiveAspect >= 1.35`):
+//       * Plain black letterbox/pillarbox borders baked around an image or video are stripped via
+//         a fast 48x48 stack-allocated luminance scan (cached once per UIImage) + AWEVideoModel's
+//         `_fakeLandscapeVideoInfo` / `_pillarBoxVideoInfo`.
+//       * Horizontal, square, short, or black-bordered "fake vertical" videos & photos are left
+//         100% UNRESIZED in TikTok's original normal viewport (`gNormalFeedH`, e.g. 0..843pt).
 
-static const CGFloat kXZFullscreenMinPortraitAspect = 1.45;
+static const CGFloat kXZFullscreenMinPortraitAspect = 1.35;
+static const void *kXZImageVertVerdictKey = &kXZImageVertVerdictKey;
+static const void *kXZCalcBlackBorderedKey = &kXZCalcBlackBorderedKey;
+static const void *kXZPhotoCellRecalcDoneKey = &kXZPhotoCellRecalcDoneKey;
+
 static BOOL gCachedFullBleedOn;
 static CGFloat gMainWinW;
 static CGFloat gMainWinH;
+static CGFloat gNormalFeedH;
 static BOOL gLoggedVideoExpand;
 static BOOL gLoggedPhotoExpand;
+
+// Lock-free 32-slot pointer table of TTPlayerView instances whose current video is black-bordered
+// ("fake vertical") so `scaledRectFrom:ratio:scaleType:` on the C++ decoder thread can check in O(1)
+// with zero locks and zero ObjC messaging.
+#define XZ_PLAYER_SLOTS 32
+static volatile uintptr_t gNonVerticalPlayers[XZ_PLAYER_SLOTS];
+static unsigned int gNonVerticalWriteCursor = 0;
+
+static BOOL xzIsPlayerMarkedNonVertical(uintptr_t ptr) {
+    if (!ptr) return NO;
+    for (int i = 0; i < XZ_PLAYER_SLOTS; i++) {
+        if (gNonVerticalPlayers[i] == ptr) return YES;
+    }
+    return NO;
+}
+
+static void xzSetPlayerMarkedNonVertical(UIView *playerView, BOOL nonVertical) {
+    if (!playerView) return;
+    uintptr_t ptr = (uintptr_t)(__bridge void *)playerView;
+    if (nonVertical) {
+        if (xzIsPlayerMarkedNonVertical(ptr)) return;
+        for (int i = 0; i < XZ_PLAYER_SLOTS; i++) {
+            if (gNonVerticalPlayers[i] == 0) {
+                gNonVerticalPlayers[i] = ptr;
+                return;
+            }
+        }
+        unsigned int slot = (gNonVerticalWriteCursor++) % XZ_PLAYER_SLOTS;
+        gNonVerticalPlayers[slot] = ptr;
+    } else {
+        for (int i = 0; i < XZ_PLAYER_SLOTS; i++) {
+            if (gNonVerticalPlayers[i] == ptr) {
+                gNonVerticalPlayers[i] = 0;
+            }
+        }
+    }
+}
+
+static CGFloat xzEffectiveNormalFeedHeight(void) {
+    if (gNormalFeedH >= 400.0 && gMainWinH >= 500.0 && gNormalFeedH < gMainWinH - 10.0) {
+        return gNormalFeedH;
+    }
+    return (gMainWinH >= 500.0) ? (gMainWinH - 83.0) : 0.0;
+}
+
+// Fast 48x48 stack-allocated plain-black-border detector (main thread only, cached per UIImage).
+// Returns:
+//   1  = Genuinely vertical content WITHOUT top+bottom plain black letterbox borders -> RESIZE!
+//   0  = Non-vertical OR has top+bottom plain black borders around shorter content -> DO NOT RESIZE!
+//  -1  = Inconclusive (e.g. solid-black fade-in frame at t=0 or nil CGImage).
+static int xzAnalyzeImageVerticalVerdict(UIImage *img) {
+    if (!img) return -1;
+    NSNumber *cached = objc_getAssociatedObject(img, kXZImageVertVerdictKey);
+    if (cached) return cached.intValue;
+
+    CGSize sz = img.size;
+    if (sz.width < 2.0 || sz.height < 2.0) return -1;
+    if ((sz.height / sz.width) < kXZFullscreenMinPortraitAspect) {
+        objc_setAssociatedObject(img, kXZImageVertVerdictKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return 0;
+    }
+
+    CGImageRef cg = img.CGImage;
+    if (!cg || CGImageGetWidth(cg) < 8 || CGImageGetHeight(cg) < 8) return -1;
+
+    enum { N = 48 };
+    uint8_t px[N * N * 4];
+    memset(px, 0, sizeof(px));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, N, N, 8, N * 4, cs,
+                                             (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return -1;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, N, N), cg);
+    CGContextRelease(ctx);
+
+    // Count contiguous plain-black rows from top & bottom, and plain-black columns from left & right.
+    int topBlack = 0;
+    for (int y = 0; y < N / 2; y++) {
+        int darkCnt = 0;
+        int sumMax = 0;
+        for (int x = 1; x < N - 1; x++) {
+            const uint8_t *p = &px[(y * N + x) * 4];
+            uint8_t m = p[0] > p[1] ? (p[0] > p[2] ? p[0] : p[2]) : (p[1] > p[2] ? p[1] : p[2]);
+            sumMax += m;
+            if (m <= 24) darkCnt++;
+        }
+        if (darkCnt >= 43 && (sumMax / (N - 2)) <= 13) topBlack++;
+        else break;
+    }
+
+    int bottomBlack = 0;
+    for (int y = N - 1; y >= N / 2; y--) {
+        int darkCnt = 0;
+        int sumMax = 0;
+        for (int x = 1; x < N - 1; x++) {
+            const uint8_t *p = &px[(y * N + x) * 4];
+            uint8_t m = p[0] > p[1] ? (p[0] > p[2] ? p[0] : p[2]) : (p[1] > p[2] ? p[1] : p[2]);
+            sumMax += m;
+            if (m <= 24) darkCnt++;
+        }
+        if (darkCnt >= 43 && (sumMax / (N - 2)) <= 13) bottomBlack++;
+        else break;
+    }
+
+    int leftBlack = 0;
+    for (int x = 0; x < N / 2; x++) {
+        int darkCnt = 0;
+        int sumMax = 0;
+        for (int y = 1; y < N - 1; y++) {
+            const uint8_t *p = &px[(y * N + x) * 4];
+            uint8_t m = p[0] > p[1] ? (p[0] > p[2] ? p[0] : p[2]) : (p[1] > p[2] ? p[1] : p[2]);
+            sumMax += m;
+            if (m <= 24) darkCnt++;
+        }
+        if (darkCnt >= 43 && (sumMax / (N - 2)) <= 13) leftBlack++;
+        else break;
+    }
+
+    int rightBlack = 0;
+    for (int x = N - 1; x >= N / 2; x--) {
+        int darkCnt = 0;
+        int sumMax = 0;
+        for (int y = 1; y < N - 1; y++) {
+            const uint8_t *p = &px[(y * N + x) * 4];
+            uint8_t m = p[0] > p[1] ? (p[0] > p[2] ? p[0] : p[2]) : (p[1] > p[2] ? p[1] : p[2]);
+            sumMax += m;
+            if (m <= 24) darkCnt++;
+        }
+        if (darkCnt >= 43 && (sumMax / (N - 2)) <= 13) rightBlack++;
+        else break;
+    }
+
+    // Solid-black frame (e.g., t=0 fade-in from black) -> inconclusive so we don't misclassify real vertical videos.
+    if (topBlack + bottomBlack >= 40 || leftBlack + rightBlack >= 40) {
+        objc_setAssociatedObject(img, kXZImageVertVerdictKey, @(-1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return -1;
+    }
+
+    CGFloat activeW = sz.width * ((CGFloat)(N - leftBlack - rightBlack) / (CGFloat)N);
+    CGFloat activeH = sz.height * ((CGFloat)(N - topBlack - bottomBlack) / (CGFloat)N);
+    CGFloat realAspect = activeH / MAX(1.0, activeW);
+
+    // Exclude plain black letterbox bars (>= 2/48 = ~4.1% solid black on BOTH top and bottom)
+    // AND require the stripped non-black media content itself to be vertical (>= 1.35).
+    BOOL hasTopAndBottomBlackBars = (topBlack >= 2 && bottomBlack >= 2);
+    int verdict = (!hasTopAndBottomBlackBars && realAspect >= kXZFullscreenMinPortraitAspect) ? 1 : 0;
+    objc_setAssociatedObject(img, kXZImageVertVerdictKey, @(verdict), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return verdict;
+}
 
 static void xzRefreshCachedPrefsOnMain(UIWindow *win) {
     if (![NSThread isMainThread]) return;
@@ -44,6 +199,15 @@ static id xzFastIvar(id obj, const char *name) {
     const char *enc = ivar_getTypeEncoding(iv);
     if (!enc || enc[0] != '@') return nil;
     return object_getIvar(obj, iv);
+}
+
+static double xzFastDoubleIvar(id obj, const char *name) {
+    if (!obj || !name) return 0.0;
+    Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
+    if (!iv) return 0.0;
+    const char *enc = ivar_getTypeEncoding(iv);
+    if (!enc || enc[0] != 'd') return 0.0;
+    return *(double *)((uint8_t *)(__bridge void *)obj + ivar_getOffset(iv));
 }
 
 static UIView *xzIvarView(id obj, const char *name) {
@@ -68,35 +232,22 @@ static void xzHideLayerIfNeeded(CALayer *ly) {
     if (ly.opacity > 0.001f) ly.opacity = 0.0f;
 }
 
-// Pure C math — NO ObjC calls, NO UIKit access, 100% safe on any thread!
-static CGRect xzTargetMediaFrameForAspect(CGFloat aspect, CGSize screenSize) {
+// Pure C math for genuinely vertical media — NO ObjC calls, 100% safe on any thread!
+static CGRect xzVerticalExpandedFrame(CGFloat aspect, CGSize screenSize) {
     CGFloat W = screenSize.width;
     CGFloat H = screenSize.height;
     if (!isfinite(aspect) || aspect <= 0.05 || W < 100.0 || H < 100.0) {
         return CGRectMake(0.0, 0.0, W, H);
     }
-    if (aspect >= kXZFullscreenMinPortraitAspect) {
-        CGFloat baseW = W;
-        CGFloat baseH = W * aspect;
-        CGFloat scale = MAX(W / baseW, H / baseH);
-        CGFloat newW = ceil(baseW * scale);
-        CGFloat newH = ceil(baseH * scale);
-        return CGRectMake(floor((W - newW) * 0.5),
-                          floor((H - newH) * 0.5),
-                          newW,
-                          newH);
-    } else {
-        CGFloat fitW = W;
-        CGFloat fitH = round(W * aspect);
-        if (fitH > H) {
-            fitH = H;
-            fitW = round(H / aspect);
-        }
-        return CGRectMake(floor((W - fitW) * 0.5),
-                          floor((H - fitH) * 0.5),
-                          fitW,
-                          fitH);
-    }
+    CGFloat baseW = W;
+    CGFloat baseH = W * aspect;
+    CGFloat scale = MAX(W / baseW, H / baseH);
+    CGFloat newW = ceil(baseW * scale);
+    CGFloat newH = ceil(baseH * scale);
+    return CGRectMake(floor((W - newW) * 0.5),
+                      floor((H - newH) * 0.5),
+                      newW,
+                      newH);
 }
 
 // Main-thread only: check if `view` is inside a main feed table cell (height = winH - tabBarGap).
@@ -114,6 +265,9 @@ static UIView *xzFindFeedCellRootOnMain(UIView *view, CGSize *outScreenSize) {
             CGSize ts = w.bounds.size;
             if (ts.width >= ws.width * 0.90 && ts.height >= ws.height - 150.0 && ts.height <= ws.height + 2.0) {
                 feedTableCell = w;
+                if (ts.height < ws.height - 20.0) {
+                    gNormalFeedH = ts.height;
+                }
                 break;
             }
             return nil;
@@ -121,6 +275,7 @@ static UIView *xzFindFeedCellRootOnMain(UIView *view, CGSize *outScreenSize) {
         CGSize bs = w.bounds.size;
         if (!cellHeightHost && bs.width >= ws.width * 0.90 && bs.height >= ws.height - 150.0 && bs.height < ws.height - 10.0) {
             cellHeightHost = w;
+            gNormalFeedH = bs.height;
         }
     }
     if (!feedTableCell) return nil;
@@ -150,23 +305,93 @@ static int xzUnclipAncestorsOnceOnMain(UIView *startView, UIWindow *win) {
     return unclipped;
 }
 
+@interface NSObject (XZPlayerRelayoutSel)
+- (void)_updateVideoFrame;
+- (void)refreshCell;
+@end
+
+static UIView *xzFindTTPlayerViewInSubtree(UIView *root, NSInteger depth) {
+    if (!root || depth > 5) return nil;
+    if ([NSStringFromClass(root.class) isEqualToString:@"TTPlayerView"]) return root;
+    for (UIView *sub in root.subviews) {
+        UIView *found = xzFindTTPlayerViewInSubtree(sub, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static BOOL xzVideoModelIsFakeOrBlackBordered(id awemeModel) {
+    if (!awemeModel) return NO;
+    id video = xzFastIvar(awemeModel, "_video");
+    if (!video) return NO;
+    NSNumber *wNum = xzFastIvar(video, "_width");
+    NSNumber *hNum = xzFastIvar(video, "_height");
+    double w = [wNum isKindOfClass:NSNumber.class] ? wNum.doubleValue : 0.0;
+    double h = [hNum isKindOfClass:NSNumber.class] ? hNum.doubleValue : 0.0;
+    if (w > 1.0 && h > 1.0 && (h / w) < kXZFullscreenMinPortraitAspect) {
+        return YES;
+    }
+    id fakeLand = xzFastIvar(video, "_fakeLandscapeVideoInfo");
+    if (fakeLand) {
+        double top = xzFastDoubleIvar(fakeLand, "_top");
+        double bot = xzFastDoubleIvar(fakeLand, "_bottom");
+        // In TikTok's FakeLandscapeVideoInfo, presence or non-trivial top/bottom inset indicates black bars
+        if (top > 0.02 || bot > 0.02 || (top == 0.0 && bot == 0.0)) return YES;
+    }
+    id pillar = xzFastIvar(video, "_pillarBoxVideoInfo");
+    if (pillar && w > 1.0 && h > 1.0) {
+        double top = xzFastDoubleIvar(pillar, "_top");
+        double bot = xzFastDoubleIvar(pillar, "_bottom");
+        double left = xzFastDoubleIvar(pillar, "_left");
+        double right = xzFastDoubleIvar(pillar, "_right");
+        // Values can be percentages (0..100) or normalized (0..1)
+        double scale = (top > 1.0 || bot > 1.0 || left > 1.0 || right > 1.0) ? 0.01 : 1.0;
+        double tf = top * scale, bf = bot * scale, lf = left * scale, rf = right * scale;
+        if (tf >= 0.04 && bf >= 0.04) return YES;
+        double activeW = w * MAX(0.05, 1.0 - lf - rf);
+        double activeH = h * MAX(0.05, 1.0 - tf - bf);
+        if ((activeH / activeW) < kXZFullscreenMinPortraitAspect) return YES;
+    }
+    return NO;
+}
+
 static void xzConfigureCoverImageOnMain(UIImageView *cover, CGSize screenSize) {
     if (![NSThread isMainThread] || ![cover isKindOfClass:UIImageView.class]) return;
     UIImage *img = cover.image;
-    UIViewContentMode wantMode = UIViewContentModeScaleAspectFill;
+    BOOL shouldExpand = YES;
     if (img && img.size.width > 1.0 && img.size.height > 1.0) {
-        CGFloat aspect = img.size.height / img.size.width;
-        wantMode = (aspect >= kXZFullscreenMinPortraitAspect)
-            ? UIViewContentModeScaleAspectFill
-            : UIViewContentModeScaleAspectFit;
+        int verdict = xzAnalyzeImageVerticalVerdict(img);
+        if (verdict == 0) {
+            shouldExpand = NO;
+        } else if (verdict == -1) {
+            shouldExpand = ((img.size.height / img.size.width) >= kXZFullscreenMinPortraitAspect);
+        }
+
+        UIView *host = cover.superview;
+        UIView *ttPlayer = host ? xzFindTTPlayerViewInSubtree(host, 0) : nil;
+        if (ttPlayer && verdict != -1) {
+            BOOL wasNonVert = xzIsPlayerMarkedNonVertical((uintptr_t)(__bridge void *)ttPlayer);
+            BOOL nowNonVert = (verdict == 0);
+            if (wasNonVert != nowNonVert) {
+                xzSetPlayerMarkedNonVertical(ttPlayer, nowNonVert);
+                if ([ttPlayer respondsToSelector:@selector(_updateVideoFrame)]) {
+                    [ttPlayer _updateVideoFrame];
+                }
+            }
+        }
     }
+
+    UIViewContentMode wantMode = shouldExpand ? UIViewContentModeScaleAspectFill : UIViewContentModeScaleAspectFit;
     if (cover.contentMode != wantMode) cover.contentMode = wantMode;
     if (!cover.clipsToBounds) cover.clipsToBounds = YES;
-    CGRect full = CGRectMake(0.0, 0.0, screenSize.width, screenSize.height);
-    if (fabs(cover.frame.size.height - full.size.height) > 0.5
-        || fabs(cover.frame.size.width - full.size.width) > 0.5
+
+    CGFloat targetH = shouldExpand ? screenSize.height : xzEffectiveNormalFeedHeight();
+    if (targetH < 400.0) targetH = screenSize.height;
+    CGRect target = CGRectMake(0.0, 0.0, screenSize.width, targetH);
+    if (fabs(cover.frame.size.height - target.size.height) > 0.5
+        || fabs(cover.frame.size.width - target.size.width) > 0.5
         || fabs(cover.frame.origin.y) > 0.5) {
-        cover.frame = full;
+        cover.frame = target;
     }
 }
 
@@ -218,14 +443,13 @@ static void xzOnFeedPlayerContainerAttached(UIView *containerView) {
         CGFloat gap = screenSize.height - cellRoot.bounds.size.height;
         if (gap > 10.0) {
             gLoggedVideoExpand = YES;
-            XZLog(@"full-bleed attached %@ -> %.0fx%.0f (gap=+%.0f unclipped=%d)",
-                  NSStringFromClass(containerView.class), full.size.width, full.size.height, gap, unclipped);
+            XZLog(@"full-bleed attached %@ -> %.0fx%.0f (normH=%.0f gap=+%.0f unclipped=%d)",
+                  NSStringFromClass(containerView.class), full.size.width, full.size.height,
+                  gNormalFeedH, gap, unclipped);
         }
     }
 }
 
-// Intercept child player wrapper frames when their superview is already expanded to gMainWinH (926)
-// while TikTok tries to size them for the old 843pt cell height — main thread only!
 static CGRect xzRewriteChildPlayerFrameIfFullBleed(UIView *v, CGRect frame) {
     if (![NSThread isMainThread] || !gCachedFullBleedOn || gMainWinH < 500.0 || !v) return frame;
     UIView *sup = v.superview;
@@ -236,6 +460,7 @@ static CGRect xzRewriteChildPlayerFrameIfFullBleed(UIView *v, CGRect frame) {
         && fabs(frame.size.width - gMainWinW) < 4.0
         && frame.size.height >= gMainWinH - 150.0
         && frame.size.height < gMainWinH - 4.0) {
+        if (gNormalFeedH < 400.0) gNormalFeedH = frame.size.height;
         frame.origin.x = 0.0;
         frame.origin.y = 0.0;
         frame.size.width = ss.width;
@@ -299,7 +524,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 %end
 
 // ============================================================================
-// 2. Feed Table & Small-Device Bottom Space Overrides
+// 2. Feed Table & Small-Device Bottom Space Overrides + Model Metadata Check
 // ============================================================================
 %group XZFeedTableUnclip
 %hook AWENewFeedTableView
@@ -327,6 +552,20 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 
 %group XZFeedPlayerBottom
 %hook TTKFeedInteractionPlayerContainerElement
+- (void)p_updateSmallDeviceBottomSpacePlacementForModel:(id)model {
+    %orig(model);
+    if ([NSThread isMainThread] && gCachedFullBleedOn) {
+        UIView *host = xzIvarView(self, "_playerContainerHostView") ?: xzIvarView(self, "_playerContainerView");
+        UIView *ttPlayer = host ? xzFindTTPlayerViewInSubtree(host, 0) : nil;
+        if (ttPlayer) {
+            BOOL nonVert = xzVideoModelIsFakeOrBlackBordered(model);
+            xzSetPlayerMarkedNonVertical(ttPlayer, nonVert);
+            if ([ttPlayer respondsToSelector:@selector(_updateVideoFrame)]) {
+                [ttPlayer _updateVideoFrame];
+            }
+        }
+    }
+}
 - (BOOL)p_shouldReserveSmallDeviceBottomSpaceForViewportSize:(CGSize)size {
     return XZPref(XZKeyFullBleedVideo) ? NO : %orig;
 }
@@ -370,7 +609,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 %end
 
 // ============================================================================
-// 3. Video Player Containers & Lock-Free TTPlayerView Math
+// 3. Video Player Containers & Lock-Free Vertical-Only TTPlayerView Math
 // ============================================================================
 %group XZPlayerBgView
 %hook AWEPlayVideoPlayerControllerBackgroundView
@@ -386,6 +625,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
         if (cellRoot && fabs(frame.size.width - screenSize.width) < 4.0
             && frame.size.height >= screenSize.height - 150.0
             && frame.size.height < screenSize.height - 4.0) {
+            gNormalFeedH = frame.size.height;
             frame.origin.x = 0.0;
             frame.origin.y = 0.0;
             frame.size.height = screenSize.height;
@@ -410,6 +650,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
         if (cellRoot && fabs(frame.size.width - screenSize.width) < 4.0
             && frame.size.height >= screenSize.height - 150.0
             && frame.size.height < screenSize.height - 4.0) {
+            gNormalFeedH = frame.size.height;
             frame.origin.x = 0.0;
             frame.origin.y = 0.0;
             frame.size.height = screenSize.height;
@@ -422,6 +663,21 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 
 %group XZIESHostView
 %hook IESVideoPlayerHostView
+- (void)setPlayerView:(UIView *)pv {
+    %orig(pv);
+    if ([NSThread isMainThread] && gCachedFullBleedOn && pv) {
+        UIView *cover = xzIvarView(self, "_coverImageView");
+        if ([cover isKindOfClass:UIImageView.class] && ((UIImageView *)cover).image) {
+            int verdict = xzAnalyzeImageVerticalVerdict(((UIImageView *)cover).image);
+            if (verdict != -1) {
+                xzSetPlayerMarkedNonVertical(pv, verdict == 0);
+                if ([pv respondsToSelector:@selector(_updateVideoFrame)]) {
+                    [pv _updateVideoFrame];
+                }
+            }
+        }
+    }
+}
 - (void)didMoveToSuperview {
     %orig;
     if ([NSThread isMainThread] && gCachedFullBleedOn) {
@@ -498,6 +754,14 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 
 %group XZTTPlayerView
 %hook TTPlayerView
+- (void)resetWhenGivebackToPool {
+    xzSetPlayerMarkedNonVertical((UIView *)self, NO);
+    %orig;
+}
+- (void)dealloc {
+    xzSetPlayerMarkedNonVertical((UIView *)self, NO);
+    %orig;
+}
 - (void)didMoveToSuperview {
     %orig;
     if ([NSThread isMainThread] && gCachedFullBleedOn) {
@@ -518,15 +782,25 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
     %orig(xzRewriteChildPlayerFrameIfFullBleed((UIView *)self, frame));
 }
 // 100% LOCK-FREE PURE ARITHMETIC — called on TTPlayer's C++ decoder thread!
-// Never touch `self`, UIKit properties, ObjC messages, or NSUserDefaults here.
+// Never touch UIKit properties, ObjC messages, or NSUserDefaults here.
 - (CGRect)scaledRectFrom:(CGRect)bounds ratio:(double)ratio scaleType:(NSInteger)scaleType {
     if (gCachedFullBleedOn
         && gMainWinW >= 250.0 && gMainWinH >= 500.0
         && fabs(bounds.size.width - gMainWinW) < 4.0
         && fabs(bounds.size.height - gMainWinH) < 4.0
         && ratio > 0.05) {
-        CGFloat aspect = 1.0 / (CGFloat)ratio;
-        return xzTargetMediaFrameForAspect(aspect, bounds.size);
+        CGFloat rawAspect = 1.0 / (CGFloat)ratio;
+        uintptr_t selfPtr = (uintptr_t)(__bridge void *)self;
+        BOOL isBlackBordered = xzIsPlayerMarkedNonVertical(selfPtr);
+        if (!isBlackBordered && rawAspect >= kXZFullscreenMinPortraitAspect) {
+            return xzVerticalExpandedFrame(rawAspect, bounds.size);
+        }
+        // Non-vertical OR plain-black-bordered video: keep TikTok's exact untouched normal viewport!
+        CGFloat normH = xzEffectiveNormalFeedHeight();
+        if (normH >= 400.0) {
+            CGRect normalBounds = CGRectMake(bounds.origin.x, bounds.origin.y, bounds.size.width, normH);
+            return %orig(normalBounds, ratio, scaleType);
+        }
     }
     return %orig;
 }
@@ -537,7 +811,16 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 %hook TTKMediaCoverImageView
 - (void)setFrame:(CGRect)frame {
     if ([NSThread isMainThread] && gCachedFullBleedOn) {
-        frame = xzRewriteChildPlayerFrameIfFullBleed((UIView *)self, frame);
+        UIImageView *iv = (UIImageView *)self;
+        UIImage *img = iv.image;
+        BOOL expand = YES;
+        if (img && img.size.width > 1.0 && img.size.height > 1.0) {
+            int verdict = xzAnalyzeImageVerticalVerdict(img);
+            expand = (verdict == 1) || (verdict == -1 && (img.size.height / img.size.width) >= kXZFullscreenMinPortraitAspect);
+        }
+        if (expand) {
+            frame = xzRewriteChildPlayerFrameIfFullBleed((UIView *)self, frame);
+        }
     }
     %orig(frame);
 }
@@ -554,7 +837,7 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
 %end
 
 // ============================================================================
-// 4. Photo Mode Carousels — Native Calculator Override (Zero layoutSubviews!)
+// 4. Photo Mode Carousels — Vertical-Only + Plain Black Border Exclusion
 // ============================================================================
 @interface NSObject (XZPhotoLayoutResultSelectors)
 - (CGSize)imageItemSize;
@@ -574,71 +857,60 @@ static void xzSuppressInteractionBgBottomGradient(id bgObj) {
         && fabs(superFrame.size.width - gMainWinW) < 4.0
         && superFrame.size.height >= gMainWinH - 150.0
         && superFrame.size.height <= gMainWinH + 2.0) {
-        CGRect fullSuper = CGRectMake(0.0, 0.0, superFrame.size.width, gMainWinH);
-        %orig(ctx, fullSuper);
 
+        if (superFrame.size.height < gMainWinH - 20.0) {
+            gNormalFeedH = superFrame.size.height;
+        }
+
+        // If pixel analysis detected plain black borders making this photo non-vertical, leave untouched!
+        if ([objc_getAssociatedObject(self, kXZCalcBlackBorderedKey) boolValue]) {
+            CGFloat normH = xzEffectiveNormalFeedHeight();
+            CGRect normSuper = (normH >= 400.0)
+                ? CGRectMake(superFrame.origin.x, superFrame.origin.y, superFrame.size.width, normH)
+                : superFrame;
+            %orig(ctx, normSuper);
+            return;
+        }
+
+        // Run %orig once on normal superFrame first to read imageItemSize; ONLY expand if genuinely vertical!
+        %orig(ctx, superFrame);
         id res = xzFastIvar(self, "result");
         if (res && [res respondsToSelector:@selector(imageItemSize)]) {
             CGSize itemSz = [res imageItemSize];
             if (itemSz.width > 1.0 && itemSz.height > 1.0) {
                 CGFloat aspect = itemSz.height / itemSz.width;
-                CGRect containerRect = (aspect >= kXZFullscreenMinPortraitAspect)
-                    ? fullSuper
-                    : xzTargetMediaFrameForAspect(aspect, fullSuper.size);
-                CGRect innerRect = CGRectMake(0.0, 0.0, containerRect.size.width, containerRect.size.height);
-                NSInteger mode = (aspect >= kXZFullscreenMinPortraitAspect)
-                    ? (NSInteger)UIViewContentModeScaleAspectFill
-                    : (NSInteger)UIViewContentModeScaleAspectFit;
-
-                if ([res respondsToSelector:@selector(setImageContainerFrame:)]) {
-                    [res setImageContainerFrame:containerRect];
-                }
-                if ([res respondsToSelector:@selector(setImageFrame:)]) {
-                    [res setImageFrame:innerRect];
-                }
-                if ([res respondsToSelector:@selector(setClearModeImageContainerFrame:)]) {
-                    [res setClearModeImageContainerFrame:containerRect];
-                }
-                if ([res respondsToSelector:@selector(setClearModeImageFrame:)]) {
-                    [res setClearModeImageFrame:innerRect];
-                }
-                if ([res respondsToSelector:@selector(setImageContentMode:)]) {
-                    [res setImageContentMode:mode];
-                }
-                if (aspect >= kXZFullscreenMinPortraitAspect
-                    && [res respondsToSelector:@selector(setImageContainerCornerRadius:)]) {
-                    [res setImageContainerCornerRadius:0.0];
-                }
-                if (!gLoggedPhotoExpand) {
-                    gLoggedPhotoExpand = YES;
-                    XZLog(@"photo calculator full-bleed (aspect=%.2f -> %.0fx%.0f)",
-                          aspect, containerRect.size.width, containerRect.size.height);
+                if (aspect >= kXZFullscreenMinPortraitAspect) {
+                    CGRect fullSuper = CGRectMake(0.0, 0.0, superFrame.size.width, gMainWinH);
+                    CGRect innerRect = CGRectMake(0.0, 0.0, fullSuper.size.width, fullSuper.size.height);
+                    if ([res respondsToSelector:@selector(setImageContainerFrame:)]) {
+                        [res setImageContainerFrame:fullSuper];
+                    }
+                    if ([res respondsToSelector:@selector(setImageFrame:)]) {
+                        [res setImageFrame:innerRect];
+                    }
+                    if ([res respondsToSelector:@selector(setClearModeImageContainerFrame:)]) {
+                        [res setClearModeImageContainerFrame:fullSuper];
+                    }
+                    if ([res respondsToSelector:@selector(setClearModeImageFrame:)]) {
+                        [res setClearModeImageFrame:innerRect];
+                    }
+                    if ([res respondsToSelector:@selector(setImageContentMode:)]) {
+                        [res setImageContentMode:(NSInteger)UIViewContentModeScaleAspectFill];
+                    }
+                    if ([res respondsToSelector:@selector(setImageContainerCornerRadius:)]) {
+                        [res setImageContainerCornerRadius:0.0];
+                    }
+                    if (!gLoggedPhotoExpand) {
+                        gLoggedPhotoExpand = YES;
+                        XZLog(@"photo calculator vertical full-bleed (aspect=%.2f -> %.0fx%.0f)",
+                              aspect, fullSuper.size.width, fullSuper.size.height);
+                    }
                 }
             }
         }
         return;
     }
     %orig(ctx, superFrame);
-}
-- (CGRect)calculateImageContainerFrameInSuperViewFrame:(CGRect)superFrame {
-    if ([NSThread isMainThread] && gCachedFullBleedOn
-        && gMainWinW >= 250.0 && gMainWinH >= 500.0
-        && fabs(superFrame.size.width - gMainWinW) < 4.0
-        && superFrame.size.height >= gMainWinH - 150.0
-        && superFrame.size.height < gMainWinH - 4.0) {
-        superFrame.size.height = gMainWinH;
-    }
-    return %orig(superFrame);
-}
-- (CGRect)calculateImageViewFrameInSuperViewFrame:(CGRect)superFrame {
-    if ([NSThread isMainThread] && gCachedFullBleedOn
-        && gMainWinW >= 250.0 && gMainWinH >= 500.0
-        && fabs(superFrame.size.width - gMainWinW) < 4.0
-        && superFrame.size.height >= gMainWinH - 150.0
-        && superFrame.size.height < gMainWinH - 4.0) {
-        superFrame.size.height = gMainWinH;
-    }
-    return %orig(superFrame);
 }
 %end
 %end
@@ -673,6 +945,28 @@ static void xzUnclipPhotoAlbumVCOnce(UIViewController *vc) {
 %end
 %end
 
+static void xzCheckPhotoCellBlackBorders(UIView *cell) {
+    if (![NSThread isMainThread] || !cell || !gCachedFullBleedOn) return;
+    id calc = xzFastIvar(cell, "_imageLayoutCalculator");
+    UIView *ivView = xzIvarView(cell, "_imageView");
+    if (!calc || ![ivView isKindOfClass:UIImageView.class]) return;
+    UIImage *img = ((UIImageView *)ivView).image;
+    if (!img || img.size.width < 2.0 || img.size.height < 2.0) return;
+
+    int verdict = xzAnalyzeImageVerticalVerdict(img);
+    BOOL nonVert = (verdict == 0);
+    BOOL wasMarked = [objc_getAssociatedObject(calc, kXZCalcBlackBorderedKey) boolValue];
+    if (nonVert != wasMarked) {
+        objc_setAssociatedObject(calc, kXZCalcBlackBorderedKey, @(nonVert), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (nonVert && ![objc_getAssociatedObject(cell, kXZPhotoCellRecalcDoneKey) boolValue]) {
+            objc_setAssociatedObject(cell, kXZPhotoCellRecalcDoneKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if ([cell respondsToSelector:@selector(refreshCell)]) {
+                [cell refreshCell];
+            }
+        }
+    }
+}
+
 static void xzPreparePhotoCellOnce(UIView *cell) {
     if (![NSThread isMainThread] || !cell || !XZPref(XZKeyFullBleedVideo)) return;
     xzHideLayerIfNeeded(xzIvarLayer(cell, "_gradientLayerForLinesOnFullScreenPhoto"));
@@ -688,6 +982,7 @@ static void xzPreparePhotoCellOnce(UIView *cell) {
             }
         }
     }
+    xzCheckPhotoCellBlackBorders(cell);
 }
 
 %group XZPhotoAlbumCell
@@ -695,21 +990,44 @@ static void xzPreparePhotoCellOnce(UIView *cell) {
 - (BOOL)shouldApplyNewRulesToAvoidContentForAllImage {
     return XZPref(XZKeyFullBleedVideo) ? NO : %orig;
 }
+- (void)prepareForReuse {
+    objc_setAssociatedObject(self, kXZPhotoCellRecalcDoneKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    id calc = xzFastIvar(self, "_imageLayoutCalculator");
+    if (calc) objc_setAssociatedObject(calc, kXZCalcBlackBorderedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig;
+}
 - (void)didMoveToWindow {
     %orig;
     xzPreparePhotoCellOnce((UIView *)self);
 }
 - (void)configWithImageModel:(id)model cellIndex:(NSInteger)idx {
+    objc_setAssociatedObject(self, kXZPhotoCellRecalcDoneKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    id calc = xzFastIvar(self, "_imageLayoutCalculator");
+    if (calc) objc_setAssociatedObject(calc, kXZCalcBlackBorderedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
     xzPreparePhotoCellOnce((UIView *)self);
+}
+- (void)p_notifyBackdropImageGeometryIfChanged {
+    %orig;
+    xzCheckPhotoCellBlackBorders((UIView *)self);
+}
+- (void)updateContentMode {
+    %orig;
+    xzCheckPhotoCellBlackBorders((UIView *)self);
 }
 - (CGRect)_imageViewLayoutFrame {
     CGRect orig = %orig;
     if ([NSThread isMainThread] && gCachedFullBleedOn && gMainWinW >= 250.0 && gMainWinH >= 500.0) {
+        id calc = xzFastIvar(self, "_imageLayoutCalculator");
+        if ([objc_getAssociatedObject(calc, kXZCalcBlackBorderedKey) boolValue]) {
+            return orig;
+        }
         UIView *cell = (UIView *)self;
         if (cell.bounds.size.width >= gMainWinW * 0.90 && orig.size.width > 20.0 && orig.size.height > 20.0) {
             CGFloat aspect = orig.size.height / orig.size.width;
-            return xzTargetMediaFrameForAspect(aspect, CGSizeMake(gMainWinW, gMainWinH));
+            if (aspect >= kXZFullscreenMinPortraitAspect) {
+                return xzVerticalExpandedFrame(aspect, CGSizeMake(gMainWinW, gMainWinH));
+            }
         }
     }
     return orig;
