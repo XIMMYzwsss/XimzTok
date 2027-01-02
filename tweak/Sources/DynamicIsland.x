@@ -217,7 +217,7 @@ static void xzSyncDynamicIslandOverlay(void) {
                                                 usingBlock:^(NSNotification *note) {
         xzSyncDynamicIslandOverlay();
     }];
-    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidChangeStatusBarOrientationNotification
+    [NSNotificationCenter.defaultCenter addObserverForName:UIDeviceOrientationDidChangeNotification
                                                     object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) {
