@@ -1317,9 +1317,10 @@ static void xzForceBarOrCardGlass(UIView *view) {
             ly.opacity = 0.0f;
         }
         %orig(NO, UIColor.clearColor, nil);
+        id selfObj = (id)self;
         SEL hostSel = NSSelectorFromString(@"hostView");
-        if (hostSel && [self respondsToSelector:hostSel]) {
-            id host = ((id (*)(id, SEL))objc_msgSend)(self, hostSel);
+        if (hostSel && [selfObj respondsToSelector:hostSel]) {
+            id host = ((id (*)(id, SEL))objc_msgSend)(selfObj, hostSel);
             if ([host isKindOfClass:UIView.class]) {
                 xzClearViewBgIfNeeded((UIView *)host, NO);
             }
