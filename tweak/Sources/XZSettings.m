@@ -1,6 +1,8 @@
 #import "XZSettings.h"
 #import "XZPrefs.h"
 #import "XZLog.h"
+#import <CoreText/CoreText.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <stdlib.h>
 
 @interface XZDebugLogViewController : UIViewController
@@ -101,6 +103,9 @@ void XZPresentSettings(void) {
     });
 }
 
+@interface XZSettingsViewController () <UIDocumentPickerDelegate>
+@end
+
 @implementation XZSettingsViewController {
     NSArray<NSDictionary *> *_sections;
 }
@@ -115,21 +120,74 @@ void XZPresentSettings(void) {
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                       target:self
                                                       action:@selector(close)];
+    [self rebuildSections];
+}
+
+- (void)rebuildSections {
+    NSString *fontName = XZStringPref(XZKeyCustomFontName);
+    NSString *fontFile = XZStringPref(XZKeyCustomFontFile);
+    NSString *fontDetail = fontName.length > 0
+        ? [NSString stringWithFormat:@"Active: %@ (%@)", fontName, fontFile]
+        : @"Pick a .ttf, .otf, or .ttc font file from Files";
+
+    NSMutableArray<NSDictionary *> *fontRows = [NSMutableArray arrayWithObjects:
+        @{@"t": @"Custom font", @"d": @"Apply your imported font across TikTok", @"k": XZKeyCustomFont},
+        @{@"t": @"Select font file…", @"d": fontDetail, @"kind": @"font_picker"},
+        nil];
+    if (fontFile.length > 0) {
+        [fontRows addObject:@{@"t": @"Reset custom font", @"d": @"Delete imported font and restore TikTok default", @"kind": @"font_reset"}];
+    }
+
+    NSMutableArray<NSDictionary *> *receiptRows = [NSMutableArray arrayWithObject:
+        @{@"t": @"Remove receipts",
+          @"d": @"Choose which read & view receipts to block",
+          @"k": XZKeyRemoveReceipts,
+          @"live": @YES,
+          @"expands": @YES}];
+    if (XZPref(XZKeyRemoveReceipts)) {
+        [receiptRows addObjectsFromArray:@[
+            @{@"t": @"Opened messages",
+              @"d": @"Read DMs without sending Seen receipts",
+              @"k": XZKeyReceiptMessages,
+              @"live": @YES},
+            @{@"t": @"Viewed stories",
+              @"d": @"Watch stories without appearing in Story Viewers",
+              @"k": XZKeyReceiptStories,
+              @"live": @YES},
+            @{@"t": @"Viewed profile",
+              @"d": @"Visit profiles without appearing in Profile Views",
+              @"k": XZKeyReceiptProfile,
+              @"live": @YES},
+            @{@"t": @"Viewed TikTok video / upload",
+              @"d": @"Watch videos & uploads without appearing in Post Views",
+              @"k": XZKeyReceiptVideo,
+              @"live": @YES},
+        ]];
+    }
+
     _sections = @[
         @{@"title": @"Features",
-          @"footer": @"All changes take full effect after restarting TikTok.",
+          @"footer": @"Visual layout changes take full effect after restarting TikTok.",
           @"rows": @[
               @{@"t": @"Liquid glass", @"d": @"Tab bar, search, comments, DMs and buttons", @"k": XZKeyGlass},
               @{@"t": @"Tab bar style", @"d": @"Default single bar or split 3-piece layout", @"k": XZKeyTabBarStyle, @"kind": @"picker"},
               @{@"t": @"Full-screen video", @"d": @"Stretch videos down under the tab bar", @"k": XZKeyFullBleedVideo},
+              @{@"t": @"Country flag on usernames", @"d": @"Show creator's country flag on videos and real profiles", @"k": XZKeyCountryFlag, @"live": @YES},
               @{@"t": @"Block ads", @"d": @"Hide splash, feed, comment and profile ads", @"k": XZKeyHideAds},
               @{@"t": @"OLED black", @"d": @"Turn dark grey and navy surfaces pure black", @"k": XZKeyOLED},
           ]},
+        @{@"title": @"Typography",
+          @"footer": @"Supports .ttf, .otf, and .ttc fonts. SF Symbols and TikTok icons are preserved.",
+          @"rows": fontRows},
+        @{@"title": @"Privacy & Receipts",
+          @"footer": @"Receipt toggles apply immediately without restarting.",
+          @"rows": receiptRows},
     ];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self rebuildSections];
     [self.tableView reloadData];
 }
 
@@ -137,9 +195,9 @@ void XZPresentSettings(void) {
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
-- (void)promptRestart {
+- (void)promptRestartWithMessage:(NSString *)msg {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Restart required"
-                                                                   message:@"Restart TikTok to apply this change?"
+                                                                   message:(msg ?: @"Restart TikTok to apply this change?")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Later"
                                               style:UIAlertActionStyleCancel
@@ -153,6 +211,121 @@ void XZPresentSettings(void) {
         });
     }]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)promptRestart {
+    [self promptRestartWithMessage:nil];
+}
+
+- (void)presentFontFilePicker {
+    NSMutableArray<UTType *> *types = [NSMutableArray array];
+    if (UTTypeFont) [types addObject:UTTypeFont];
+    UTType *ttf = [UTType typeWithFilenameExtension:@"ttf"];
+    if (ttf) [types addObject:ttf];
+    UTType *otf = [UTType typeWithFilenameExtension:@"otf"];
+    if (otf) [types addObject:otf];
+    UTType *ttc = [UTType typeWithFilenameExtension:@"ttc"];
+    if (ttc) [types addObject:ttc];
+    if (types.count == 0 && UTTypeData) [types addObject:UTTypeData];
+
+    UIDocumentPickerViewController *picker =
+        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    picker.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *pickedURL = urls.firstObject;
+    if (!pickedURL) return;
+
+    BOOL accessing = [pickedURL startAccessingSecurityScopedResource];
+    NSString *ext = pickedURL.pathExtension.lowercaseString;
+    if (![@[@"ttf", @"otf", @"ttc"] containsObject:ext]) {
+        if (accessing) [pickedURL stopAccessingSecurityScopedResource];
+        UIAlertController *err = [UIAlertController alertControllerWithTitle:@"Invalid Font File"
+                                                                     message:@"Please pick a .ttf, .otf, or .ttc font file."
+                                                              preferredStyle:UIAlertControllerStyleAlert];
+        [err addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:err animated:YES completion:nil];
+        return;
+    }
+
+    NSString *destDir = XZFontsDirectory();
+    NSString *oldFile = XZStringPref(XZKeyCustomFontFile);
+    if (oldFile.length > 0) {
+        [NSFileManager.defaultManager removeItemAtPath:[destDir stringByAppendingPathComponent:oldFile] error:nil];
+    }
+
+    NSString *safeName = [NSString stringWithFormat:@"custom_font.%@", ext];
+    NSString *destPath = [destDir stringByAppendingPathComponent:safeName];
+    [NSFileManager.defaultManager removeItemAtPath:destPath error:nil];
+
+    NSError *copyErr = nil;
+    BOOL copied = [NSFileManager.defaultManager copyItemAtURL:pickedURL
+                                                        toURL:[NSURL fileURLWithPath:destPath]
+                                                        error:&copyErr];
+    if (accessing) [pickedURL stopAccessingSecurityScopedResource];
+
+    if (!copied) {
+        XZError(@"font copy failed: %@", copyErr.localizedDescription);
+        UIAlertController *err = [UIAlertController alertControllerWithTitle:@"Import Failed"
+                                                                     message:(copyErr.localizedDescription ?: @"Could not copy font file.")
+                                                              preferredStyle:UIAlertControllerStyleAlert];
+        [err addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:err animated:YES completion:nil];
+        return;
+    }
+
+    NSURL *savedURL = [NSURL fileURLWithPath:destPath];
+    CFErrorRef cfErr = NULL;
+    CTFontManagerRegisterFontsForURL((__bridge CFURLRef)savedURL, kCTFontManagerScopeProcess, &cfErr);
+    if (cfErr) CFRelease(cfErr);
+
+    NSString *resolvedPSName = nil;
+    NSArray *descs = CFBridgingRelease(CTFontManagerCreateFontDescriptorsFromURL((__bridge CFURLRef)savedURL));
+    for (id descObj in descs) {
+        id attr = CFBridgingRelease(CTFontDescriptorCopyAttribute((__bridge CTFontDescriptorRef)descObj, kCTFontNameAttribute));
+        if ([attr isKindOfClass:NSString.class] && ((NSString *)attr).length > 0) {
+            resolvedPSName = (NSString *)attr;
+            if ([UIFont fontWithName:resolvedPSName size:15.0] != nil) {
+                break;
+            }
+        }
+    }
+
+    if (!resolvedPSName.length) {
+        [NSFileManager.defaultManager removeItemAtPath:destPath error:nil];
+        UIAlertController *err = [UIAlertController alertControllerWithTitle:@"Unsupported Font"
+                                                                     message:@"CoreText could not read a valid font face from this file."
+                                                              preferredStyle:UIAlertControllerStyleAlert];
+        [err addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:err animated:YES completion:nil];
+        return;
+    }
+
+    XZSetStringPref(XZKeyCustomFontFile, safeName);
+    XZSetStringPref(XZKeyCustomFontName, resolvedPSName);
+    XZSetPref(XZKeyCustomFont, YES);
+    XZLog(@"imported custom font: %@ (%@)", resolvedPSName, pickedURL.lastPathComponent);
+
+    [self rebuildSections];
+    [self.tableView reloadData];
+    [self promptRestartWithMessage:[NSString stringWithFormat:@"Font \"%@\" imported. Restart TikTok now to apply it across the app?", resolvedPSName]];
+}
+
+- (void)resetCustomFont {
+    NSString *oldFile = XZStringPref(XZKeyCustomFontFile);
+    if (oldFile.length > 0) {
+        [NSFileManager.defaultManager removeItemAtPath:[XZFontsDirectory() stringByAppendingPathComponent:oldFile] error:nil];
+    }
+    XZSetStringPref(XZKeyCustomFontFile, @"");
+    XZSetStringPref(XZKeyCustomFontName, @"");
+    XZSetPref(XZKeyCustomFont, NO);
+    [self rebuildSections];
+    [self.tableView reloadData];
+    [self promptRestartWithMessage:@"Custom font cleared. Restart TikTok to restore the default font?"];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -207,15 +380,30 @@ void XZPresentSettings(void) {
         return cell;
     }
 
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
     NSDictionary *row = _sections[indexPath.section][@"rows"][indexPath.row];
+    NSString *kind = row[@"kind"];
+
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.textLabel.text = row[@"t"];
     cell.detailTextLabel.text = row[@"d"];
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
 
+    if ([kind isEqualToString:@"font_picker"]) {
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.textLabel.textColor = UIColor.systemBlueColor;
+        return cell;
+    }
+
+    if ([kind isEqualToString:@"font_reset"]) {
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.textLabel.textColor = UIColor.systemRedColor;
+        return cell;
+    }
+
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
     NSString *key = row[@"k"];
-    if ([row[@"kind"] isEqualToString:@"picker"]) {
+    if ([kind isEqualToString:@"picker"]) {
         NSString *current = XZStringPref(key);
         BOOL isSplit = [current isEqualToString:@"split"];
         UIButton *dropdown = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -229,6 +417,7 @@ void XZPresentSettings(void) {
                                                identifier:nil
                                                   handler:^(__kindof UIAction *action) {
             XZSetStringPref(XZKeyTabBarStyle, @"split");
+            [weakSelf rebuildSections];
             [weakSelf.tableView reloadData];
             [weakSelf promptRestart];
         }];
@@ -238,6 +427,7 @@ void XZPresentSettings(void) {
                                                  identifier:nil
                                                     handler:^(__kindof UIAction *action) {
             XZSetStringPref(XZKeyTabBarStyle, @"default");
+            [weakSelf rebuildSections];
             [weakSelf.tableView reloadData];
             [weakSelf promptRestart];
         }];
@@ -264,15 +454,57 @@ void XZPresentSettings(void) {
     }
     if ((NSUInteger)indexPath.section == _sections.count + 1 && indexPath.row == 1) {
         XZResetPrefs();
+        [self rebuildSections];
         [tableView reloadData];
         [self promptRestart];
+        return;
+    }
+    if ((NSUInteger)indexPath.section < _sections.count) {
+        NSDictionary *row = _sections[indexPath.section][@"rows"][indexPath.row];
+        NSString *kind = row[@"kind"];
+        if ([kind isEqualToString:@"font_picker"]) {
+            [self presentFontFilePicker];
+        } else if ([kind isEqualToString:@"font_reset"]) {
+            [self resetCustomFont];
+        }
     }
 }
 
 - (void)toggled:(UISwitch *)toggle {
-    if (!toggle.accessibilityIdentifier) return;
-    XZSetPref(toggle.accessibilityIdentifier, toggle.on);
-    [self promptRestart];
+    NSString *key = toggle.accessibilityIdentifier;
+    if (!key.length) return;
+    XZSetPref(key, toggle.on);
+
+    if ([key isEqualToString:XZKeyCustomFont] && toggle.on && XZStringPref(XZKeyCustomFontFile).length == 0) {
+        [self presentFontFilePicker];
+        return;
+    }
+
+    // Find matching row metadata to check whether this toggle expands rows or applies live
+    BOOL isLive = NO;
+    BOOL expands = NO;
+    NSInteger matchedSection = NSNotFound;
+    for (NSUInteger s = 0; s < _sections.count; s++) {
+        for (NSDictionary *row in _sections[s][@"rows"]) {
+            if ([row[@"k"] isEqualToString:key]) {
+                isLive = [row[@"live"] boolValue];
+                expands = [row[@"expands"] boolValue];
+                matchedSection = (NSInteger)s;
+                break;
+            }
+        }
+        if (matchedSection != NSNotFound) break;
+    }
+
+    if (expands && matchedSection != NSNotFound) {
+        [self rebuildSections];
+        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:(NSUInteger)matchedSection]
+                      withRowAnimation:UITableViewRowAnimationAutomatic];
+    }
+
+    if (!isLive) {
+        [self promptRestart];
+    }
 }
 
 @end

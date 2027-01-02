@@ -11,7 +11,7 @@ TWEAK_NAME := ximztok
 
 ximztok_FILES := $(shell find Sources -name '*.m' -o -name '*.x' | sort)
 ximztok_CFLAGS := -fobjc-arc -ISources -DXZ_VERSION=\"$(XZ_VERSION)\" -Werror
-ximztok_FRAMEWORKS := UIKit QuartzCore
+ximztok_FRAMEWORKS := UIKit QuartzCore CoreText UniformTypeIdentifiers
 ximztok_LOGOS_DEFAULT_GENERATOR := internal
 
 include $(THEOS_MAKE_PATH)/tweak.mk
